@@ -5,8 +5,14 @@ namespace TrueModel;
 
 public static partial class Attribution
 {
+    private static void RequireLegacy(string json)
+    {
+        if (IsV6(json)) throw new InvalidOperationException("v6 指纹库需要整体重新训练，不能直接写入指纹；自定义指纹请使用旧版特征空间");
+    }
+
     public static string CreateEmptyBank(string templateJson)
     {
+        RequireLegacy(templateJson);
         Validate(templateJson, allowIncomplete: true);
         var bank = JsonNode.Parse(templateJson)!;
         bank["models"]!.AsArray().Clear();
@@ -27,6 +33,7 @@ public static partial class Attribution
     // Enroll in the existing feature space. Training transforms and calibration are not refitted.
     public static string Enroll(string json, string model, string displayName, string family, IReadOnlyList<ProbeOutput> outputs, bool accumulate = false)
     {
+        RequireLegacy(json);
         Validate(json, allowIncomplete: true);
         if (string.IsNullOrWhiteSpace(model) || string.IsNullOrWhiteSpace(displayName) || string.IsNullOrWhiteSpace(family))
             throw new ArgumentException("模型标识、显示名称和家族不能为空");

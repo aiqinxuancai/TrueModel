@@ -281,7 +281,8 @@ public sealed class DetectionWorker(IServiceScopeFactory scopes, ModelTraceClien
             var response = settings.DetectionMethod == "hlwy"
                 ? await client.TestHlwy(target.BaseUrl, key, target.ModelName, settings, token, includeSupplemental: false, protocol: protocol)
                 : await client.Test(target.BaseUrl, key, target.ModelName, banks.Json, settings.ChallengeCount, token, settings.CandyReasoningEffort, settings.JuiceReasoningEffort,
-                    settings.AttributionLanguage, settings.CandyLanguage, settings.Candy2Language, settings.Candy3Language, banks.CalibrationBankIndex, protocol: protocol);
+                    settings.AttributionLanguage, settings.CandyLanguage, settings.Candy2Language, settings.Candy3Language, banks.CalibrationBankIndex, protocol: protocol,
+                    challengeConcurrency: settings.ChallengeConcurrency);
             result.ResponsesJson = response.GetProperty("responses").GetRawText();
             result.JuiceValue = response.TryGetProperty("juice_value", out var juice) && juice.ValueKind == JsonValueKind.Number ? juice.GetInt32() : null;
             result.JuiceStatus = response.TryGetProperty("juice_status", out var juiceStatus) ? juiceStatus.GetString() : null;
@@ -330,15 +331,27 @@ public sealed class DetectionWorker(IServiceScopeFactory scopes, ModelTraceClien
                 result.LatencyMs = watch.ElapsedMilliseconds;
                 return result;
             }
-            var candidates = report.GetProperty("results").EnumerateArray().Select(c => new Candidate(
-                c.GetProperty("model").GetString()!, c.GetProperty("display_name").GetString()!,
-                c.GetProperty("family").GetString()!, c.GetProperty("probability").GetDouble(), c.GetProperty("score").GetDouble())).ToArray();
-            var families = report.GetProperty("family_probabilities").EnumerateArray().ToDictionary(
+            static object[] Candidates(JsonElement report) => report.GetProperty("results").EnumerateArray().Select(c => new
+            {
+                Model = c.GetProperty("model").GetString()!, DisplayName = c.GetProperty("display_name").GetString()!, Family = c.GetProperty("family").GetString()!,
+                Probability = c.GetProperty("probability").GetDouble(), Score = c.GetProperty("score").GetDouble(),
+                Custom = c.TryGetProperty("custom", out var custom) && custom.ValueKind == JsonValueKind.True,
+            }).ToArray<object>();
+            static Dictionary<string, double> Families(JsonElement report) => report.GetProperty("family_probabilities").EnumerateArray().ToDictionary(
                 c => c.GetProperty("family").GetString()!, c => c.GetProperty("probability").GetDouble());
+            static string? Text(JsonElement report, string name) => report.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+            var customMatch = report.TryGetProperty("custom_match", out var custom) && custom.ValueKind == JsonValueKind.Object ? custom : (JsonElement?)null;
+            // v6 reports add an open-set decision; legacy reports (snapshots queued before the upgrade) leave these fields null.
             result.AttributionJson = JsonSerializer.Serialize(new {
                 UsedOutputs = report.GetProperty("used_outputs").GetInt32(),
                 Beta = report.GetProperty("calibration").GetProperty("beta").GetDouble(),
-                Candidates = candidates, Families = families, ModelTrace = report
+                Candidates = Candidates(report), Families = Families(report),
+                Engine = Text(report, "engine") ?? "legacy", Decision = Text(report, "decision"), AcceptedModel = Text(report, "accepted_model"),
+                UnknownProbability = report.TryGetProperty("unknown_probability", out var unknown) ? unknown.GetDouble() : (double?)null,
+                RejectReason = Text(report, "reject_reason_zh"),
+                CustomMatch = customMatch is { } match ? new { Candidates = Candidates(match), Families = Families(match),
+                    Beta = match.GetProperty("calibration").GetProperty("beta").GetDouble(), BankCount = match.GetProperty("custom_bank_count").GetInt32() } : null,
+                ModelTrace = report
             });
             result.Status = "Success";
         }

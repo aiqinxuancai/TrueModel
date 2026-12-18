@@ -105,7 +105,7 @@ async function refreshAllProbes(kind, button, group = 'all') {
     }
     const models = sites.flatMap(s => s.keys.flatMap(k => k.models)).filter(m => kind !== 'juice' || /(?:^|[/\s:_-])(?:chat)?gpt(?:$|[-_.\s\d])/i.test(m.name));
     const busy = kind === 'juice' ? refreshingJuice : refreshingCandy;
-    const pending = models.filter(m => (group === 'all' || (group === 'favorite' ? m.isFavorite : recentAttributionAccuracy(m.id) >= 0.8)) && !busy.has(m.id) && (kind !== 'candy' || !candyIsBusy(m)));
+    const pending = models.filter(m => (group === 'all' || (group === 'favorite' ? m.isFavorite : detectedToday(m.id))) && !busy.has(m.id) && (kind !== 'candy' || !candyIsBusy(m)));
     button.disabled = true;
     button.setAttribute('aria-busy', 'true');
     let errors = 0, completed = 0;
@@ -188,26 +188,42 @@ function recentResultsForModel(modelId) {
 }
 function detectionMetric(c) { return c?.Similarity != null ? '匹配度' : '概率'; }
 function detectionScore(c) { return c?.Similarity ?? c?.Probability ?? 0; }
-function attributionWinner(r) {
-    try { return JSON.parse(r?.attributionJson || 'null')?.Candidates?.[0]; } catch { return null; }
+function attributionReport(r) {
+    try { return JSON.parse(r?.attributionJson || 'null'); } catch { return null; }
+}
+// ModelTrace v6 is open-set: a rejected result means the sample matched no library model confidently.
+function attributionRejected(report) { return report?.Decision === 'reject'; }
+function attributionSummary(report) {
+    const winner = report?.Candidates?.[0];
+    if (!winner) return '';
+    if (attributionRejected(report)) return `拒绝归因 · 库外概率 ${((report.UnknownProbability || 0) * 100).toFixed(1)}% · 最接近 ${winner.DisplayName || winner.Model} ${(detectionScore(winner) * 100).toFixed(1)}%`;
+    return `${winner.DisplayName || winner.Model} · ${detectionMetric(winner)} ${(detectionScore(winner) * 100).toFixed(1)}%`;
 }
 function attributionResultType(r) {
-    const winner = attributionWinner(r);
+    const report = attributionReport(r);
+    const winner = report?.Candidates?.[0];
     const normalize = value => String(value || '').trim().toLowerCase();
-    return r.status !== 'Success' ? 'failure' : !winner ? 'unknown' : normalize(winner.Model || winner.DisplayName) === normalize(r.modelName) ? 'success' : 'mismatch';
+    return r.status !== 'Success' ? 'failure' : !winner ? 'unknown' : attributionRejected(report) ? 'rejected' : normalize(winner.Model || winner.DisplayName) === normalize(r.modelName) ? 'success' : 'mismatch';
 }
-function recentAttributionAccuracy(modelId) {
-    const recent = recentResultsForModel(modelId);
-    return recent.length ? recent.filter(r => attributionResultType(r) === 'success').length / recent.length : 0;
+function latestDetectionTime(modelId) {
+    return Date.parse(recentResultsForModel(modelId)[0]?.startedAt) || 0;
+}
+// "Recent" means the latest detection started today in the browser's local time zone.
+function detectedToday(modelId) {
+    const latest = latestDetectionTime(modelId);
+    if (!latest) return false;
+    const date = new Date(latest), now = new Date();
+    return date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
 }
 function recentModelHistory(modelId) {
     const recent = recentResultsForModel(modelId);
     if (!recent.length) return '<span class="muted">暂无检测</span>';
     const dots = recent.map(r => {
-        const winner = attributionWinner(r);
+        const report = attributionReport(r);
         const type = attributionResultType(r);
-        const meaning = {success:'归因一致',mismatch:'归因不符',failure:'检测失败',unknown:'暂无归因结果'}[type];
-        const info = `${r.modelName} · ${meaning}（${statuses[r.status] || r.status}）\n${time(r.startedAt)} · 批次 #${r.runId} · ${(r.latencyMs / 1000).toFixed(1)}s${winner ? `\n归因：${winner.DisplayName || winner.Model} · ${detectionMetric(winner)} ${(detectionScore(winner) * 100).toFixed(1)}%` : ''}\n${juiceTooltip(r)}\n${candyTooltip(r)}${type === 'failure' ? `\n${failureReason(r)}` : ''}`;
+        const meaning = {success:'归因一致',mismatch:'归因不符',rejected:'拒绝归因（库外或置信度不足）',failure:'检测失败',unknown:'暂无归因结果'}[type];
+        const summary = attributionSummary(report);
+        const info = `${r.modelName} · ${meaning}（${statuses[r.status] || r.status}）\n${time(r.startedAt)} · 批次 #${r.runId} · ${(r.latencyMs / 1000).toFixed(1)}s${summary ? `\n归因：${summary}` : ''}\n${juiceTooltip(r)}\n${candyTooltip(r)}${type === 'failure' ? `\n${failureReason(r)}` : ''}`;
         return `<span class="recent-dot ${type}" tabindex="0" data-tooltip-key="result-${r.id}" data-tooltip="${esc(info)}" aria-label="${esc(info)}"></span>`;
     }).join('');
     return `<div class="recent-dots" aria-label="最近十次检测，从左到右由新到旧">${dots}</div><small class="recent-model-time" title="${esc(time(recent[0].startedAt))}">${relativeTime(recent[0].startedAt)}</small>`;
@@ -238,8 +254,16 @@ function runTargets(run) {
     const rows = items => items.map(t => `<div class="run-target"><span class="run-target-model">${esc(t.modelName)}</span><span class="run-target-location">${esc(t.siteName)} <span>/</span> ${esc(t.keyName)}</span></div>`).join('');
     return `<div class="run-targets"><div class="run-target-heading">检测对象 <span>${targets.length} 个模型 · ${new Set(targets.map(t => t.siteName)).size} 个站点</span></div>${rows(targets.slice(0,3))}${targets.length>3?`<details class="run-target-more" data-reason-id="targets-${run.id}"><summary>查看其余 ${targets.length-3} 个模型</summary>${rows(targets.slice(3))}</details>`:''}</div>`;
 }
-function attributionLabel(winner, modelName) {
+function attributionLabel(r, modelName) {
+    const report = attributionReport(r);
+    const winner = report?.Candidates?.[0];
     if (!winner) return '—';
+    if (attributionRejected(report)) {
+        const custom = report.CustomMatch?.Candidates?.find(c => c.Custom);
+        const label = `拒绝归因 · 库外 ${((report.UnknownProbability || 0) * 100).toFixed(1)}%`;
+        const title = `${report.RejectReason || '未达显著优势阈值'}\n最接近：${winner.DisplayName || winner.Model} ${(detectionScore(winner) * 100).toFixed(1)}%${custom ? `\n自定义库最高：${custom.DisplayName || custom.Model} ${(custom.Probability * 100).toFixed(1)}%` : ''}`;
+        return `<span class="attribution-rejected" title="${esc(title)}" aria-label="${esc(label + '；' + title)}">${esc(label)}</span>`;
+    }
     const normalize = value => String(value || '').trim().toLowerCase();
     const mismatch = normalize(winner.Model || winner.DisplayName) !== normalize(modelName);
     const label = esc(winner.DisplayName || winner.Model || '—') + ` · ${(detectionScore(winner) * 100).toFixed(1)}%`;
@@ -261,7 +285,7 @@ function showLogin(){ $('login').hidden=false;$('application').hidden=true;$('lo
 async function session(){const data=await api('/session');token=data.token;setupRequired=(await api('/setup')).required;$('login').querySelector('h1').textContent=setupRequired?'首次启动：创建管理员':'管理员登录';if(data.authenticated){$('login').hidden=true;$('application').hidden=false;$('logout').hidden=false;$('sidebar').hidden=false;await refresh();}else showLogin();}
 $('loginForm').onsubmit=async e=>{e.preventDefault();try{const credentials=Object.fromEntries(new FormData(e.target));if(setupRequired)await api('/setup','POST',credentials);await api('/login','POST',credentials);await session();}catch(e){message(e.message);}};
 $('logout').onclick=async()=>{await api('/logout','POST',{});await session();};
-async function refresh(){[sites,results,runs,banks,recentModelResults,craneRides,fingerprintTasks]=await Promise.all(['/sites','/results','/runs','/banks','/results?perModel=true','/crane-rides/latest','/fingerprint-tasks'].map(p=>api(p)));render();await refreshHlwyBaselines();const settings=await api('/settings');juiceEffort=settings.juiceReasoningEffort;craneLanguage=settings.craneRidingLanguage||'zh';craneEffort=settings.craneRidingReasoningEffort||'medium';if(!document.querySelector('#settingsForm:focus-within'))for(const name of ['attributionLanguage','candyLanguage','candy2Language','candy3Language','craneRidingLanguage','craneRidingReasoningEffort','challengeCount','intervalMinutes','maxConcurrency','timeoutSeconds','candyReasoningEffort','juiceReasoningEffort','detectionMethod','hlwySampleCount','hlwyConcurrency','hlwyAntiTarget']){const field=$('settingsForm').elements[name];if(field.type==='checkbox')field.checked=settings[name];else field.value=name==='timeoutSeconds'?240:settings[name];}updateDetectionSettings();$('nextRun').textContent=`${settings.detectionMethod==='hlwy'?`HLWY · ${settings.hlwySampleCount} 次采样 · ${settings.hlwyConcurrency} 路并发 · 反针对${settings.hlwyAntiTarget?'开启':'关闭'}`:`ModelTrace · ${settings.challengeCount} 个挑战`} · 下次定时检测：${time(settings.nextRunAt)}`;}
+async function refresh(){[sites,results,runs,banks,recentModelResults,craneRides,fingerprintTasks]=await Promise.all(['/sites','/results','/runs','/banks','/results?perModel=true','/crane-rides/latest','/fingerprint-tasks'].map(p=>api(p)));render();await refreshHlwyBaselines();const settings=await api('/settings');juiceEffort=settings.juiceReasoningEffort;craneLanguage=settings.craneRidingLanguage||'zh';craneEffort=settings.craneRidingReasoningEffort||'medium';if(!document.querySelector('#settingsForm:focus-within'))for(const name of ['attributionLanguage','candyLanguage','candy2Language','candy3Language','craneRidingLanguage','craneRidingReasoningEffort','challengeCount','challengeConcurrency','intervalMinutes','maxConcurrency','timeoutSeconds','candyReasoningEffort','juiceReasoningEffort','detectionMethod','hlwySampleCount','hlwyConcurrency','hlwyAntiTarget']){const field=$('settingsForm').elements[name];if(field.type==='checkbox')field.checked=settings[name];else field.value=name==='timeoutSeconds'?240:settings[name];}updateDetectionSettings();$('nextRun').textContent=`${settings.detectionMethod==='hlwy'?`HLWY · ${settings.hlwySampleCount} 次采样 · ${settings.hlwyConcurrency} 路并发 · 反针对${settings.hlwyAntiTarget?'开启':'关闭'}`:`ModelTrace v6 · ${settings.challengeCount} 个挑战 · ${settings.challengeConcurrency} 路并发`} · 下次定时检测：${time(settings.nextRunAt)}`;}
 const updatingFavorites = new Set();
 let modelTimeSort = null;
 function sortModelRows(models) {
@@ -313,13 +337,13 @@ document.addEventListener('click', async event => {
     } catch (error) { message(error.message); }
     finally { updatingFavorites.delete(id); render(); }
 });
-const modelRow = ({s,k,m,r})=>{const winner=attributionWinner(r);return `<tr><td>${esc(s.name)}</td><td>${esc(k.name)}</td><td>${esc(m.name)}</td><td>${badge(modelStatus(m.id,r))}</td><td>${r?(r.latencyMs/1000).toFixed(1)+'s':'—'}</td><td>${attributionLabel(winner,m.name)}</td><td>${juiceCell(m,r)}</td><td>${candyCell(m,r)}</td><td>${craneRidingCell(m)}</td><td class="recent-model-cell">${recentModelHistory(m.id)}</td><td><div class="model-actions"><button data-detect-model="${m.id}">检测</button>${r?`<button data-detail="${r.id}">详情</button>`:''}${favoriteButton(m)}</div></td></tr>`;};
+const modelRow = ({s,k,m,r})=>`<tr><td>${esc(s.name)}</td><td>${esc(k.name)}</td><td>${esc(m.name)}</td><td>${badge(modelStatus(m.id,r))}</td><td>${r?(r.latencyMs/1000).toFixed(1)+'s':'—'}</td><td>${attributionLabel(r,m.name)}</td><td>${juiceCell(m,r)}</td><td>${candyCell(m,r)}</td><td>${craneRidingCell(m)}</td><td class="recent-model-cell">${recentModelHistory(m.id)}</td><td><div class="model-actions"><button data-detect-model="${m.id}">检测</button>${r?`<button data-detail="${r.id}">详情</button>`:''}${favoriteButton(m)}</div></td></tr>`;
 function render(){const models=sites.flatMap(s=>s.keys.flatMap(k=>k.models.map(m=>({s,k,m,r:recentModelResults.find(r=>r.modelId===m.id&&r.modelName===m.name)||results.find(r=>r.modelId===m.id&&r.modelName===m.name)}))));const latest=models.filter(x=>x.r);$('stats').innerHTML=[['站点',sites.length,'globe','blue'],['Key',sites.reduce((n,s)=>n+s.keys.length,0),'key-round','violet'],['模型',models.length,'box','teal'],['最近成功',latest.filter(x=>x.r.status==='Success').length,'circle-check','green'],['最近失败',latest.filter(x=>['Failed','Timeout'].includes(x.r.status)).length,'triangle-alert','red']].map(([k,v,ic,tone])=>`<div class="stat tone-${tone}"><div class="stat-icon"><i data-lucide="${ic}"></i></div><div><span>${k}</span><strong>${v}</strong></div></div>`).join('');
 const query=$('search').value.toLowerCase();
 $('modelRows').innerHTML=sortModelRows(models.filter(x=>[x.s.name,x.k.name,x.m.name].join(' ').toLowerCase().includes(query))).map(modelRow).join('')||'<tr><td colspan="11" class="empty">暂无模型</td></tr>';
-const accurateModels=models.filter(x=>recentAttributionAccuracy(x.m.id)>=0.8);
-$('accurateModelCount').textContent=accurateModels.length;
-$('accurateModelRows').innerHTML=accurateModels.map(modelRow).join('')||'<tr><td colspan="11" class="empty">暂无最近归因正确率 ≥80% 的模型</td></tr>';
+const todayModels=models.filter(x=>detectedToday(x.m.id)).sort((a,b)=>latestDetectionTime(b.m.id)-latestDetectionTime(a.m.id));
+$('todayModelCount').textContent=todayModels.length;
+$('todayModelRows').innerHTML=todayModels.map(modelRow).join('')||'<tr><td colspan="11" class="empty">今天还没有检测过的模型</td></tr>';
 const favoriteModels=models.filter(x=>x.m.isFavorite);
 $('favoriteModelCount').textContent=favoriteModels.length;
 $('favoriteModelRows').innerHTML=favoriteModels.map(modelRow).join('')||'<tr><td colspan="11" class="empty">暂无收藏模型，点击模型操作末尾的星标图标添加</td></tr>';
@@ -441,6 +465,29 @@ function scoreBar(value, digits = 2) {
     return `<div class="score"><div class="bar"><i style="width:${pct.toFixed(1)}%"></i></div><span>${((value || 0) * 100).toFixed(digits)}%</span></div>`;
 }
 function renderDetectionReport(report) {
+    if (report.Engine === 'v6') return renderV6Report(report);
     const hlwy = report.Method === 'hlwy';
     return `<h2>${hlwy ? 'HLWY 随机数统计指纹' : 'ModelTrace 候选模型'}</h2><p class="muted">有效回答 ${report.UsedOutputs}${hlwy ? ` / ${report.Requested} 次采样 · 反针对${report.AntiTarget ? '开启' : '关闭'} · 众数 ${report.Baseline.stats.mode}` : `${report.ModelTrace?.candidate_bank_count > 1 ? ' · 多库联合归因' : ''} · 校准 β ${report.Beta.toFixed(2)}`}</p>${hlwy ? '<p class="notice info">匹配度不代表身份概率；仅在当前基准集合内比较。模型版本、采样设置及样本量会影响结果。</p><button id="exportHlwyBaseline" type="button"><i data-lucide="download"></i>导出本次采样为基准（仅用于可信来源）</button>' : ''}<div class="table-wrap bordered"><table><thead><tr><th>模型</th><th>${hlwy ? '余弦相似度 / JS 散度 / 众数匹配' : '家族'}</th><th>${hlwy ? '匹配度' : '概率'}</th></tr></thead><tbody>${report.Candidates.map(c=>`<tr><td>${esc(c.DisplayName)}</td><td>${hlwy ? `${(c.Cosine*100).toFixed(2)}% / ${c.JsDivergence.toFixed(4)} / ${(c.ModeScore*100).toFixed(0)}%` : `<span class="pill">${esc(c.Family)}</span>`}</td><td>${scoreBar(detectionScore(c))}</td></tr>`).join('')}</tbody></table></div>${hlwy ? '' : '<h2>家族概率</h2><div class="prob-list">' + Object.entries(report.Families).map(([k,v])=>`<div class="prob-item"><span>${esc(k)}</span>${scoreBar(v)}</div>`).join('') + '</div>'}`;
 }
+// ModelTrace v6 (Absolute-Dominance): known-model probabilities plus the open-set "unknown" mass always sum to 1.
+function renderV6Report(report) {
+    const mt = report.ModelTrace || {};
+    const percent = v => `${((v || 0) * 100).toFixed(1)}%`;
+    const similarity = new Map((mt.results || []).map(row => [row.model, row.profile_similarity]));
+    const rows = [...report.Candidates.map(c => ({ c, p: c.Probability })), { unknown: true, p: report.UnknownProbability || 0 }].sort((a, b) => b.p - a.p);
+    const accepted = report.Decision === 'accept';
+    const point = { relaxed: '宽松召回档', default: '默认平衡档', strict: '严格高精档' }[mt.operating_point] || mt.operating_point || '默认平衡档';
+    const th = mt.thresholds || {};
+    const decision = accepted
+        ? `<p class="notice info">归因通过：${esc(mt.accepted_model_name || report.Candidates[0]?.DisplayName)}（绝对概率 ${percent(mt.probability)}，领先次优 ${Number(mt.rival_dominance_ratio || 0).toFixed(2)}×，库外概率 ${percent(report.UnknownProbability)}）</p>`
+        : `<p class="notice">拒绝归因：${esc(report.RejectReason || '未达显著优势阈值')}</p>`;
+    const table = rows.map((row, i) => row.unknown
+        ? `<tr class="unknown-row"><td>${i + 1}</td><td><strong>未知 / 库外模型</strong></td><td>—</td><td>${scoreBar(row.p)}</td><td>—</td></tr>`
+        : `<tr class="${accepted && row.c.Model === report.AcceptedModel ? 'winner' : ''}"><td>${i + 1}</td><td>${esc(row.c.DisplayName)}</td><td><span class="pill">${esc(row.c.Family)}</span></td><td>${scoreBar(row.p)}</td><td>${similarity.has(row.c.Model) ? percent(similarity.get(row.c.Model)) : '—'}</td></tr>`).join('');
+    const families = Object.entries(report.Families).map(([k, v]) => `<div class="prob-item"><span>${esc(k)}</span>${scoreBar(v)}</div>`).join('')
+        + `<div class="prob-item"><span>未知 / 库外</span>${scoreBar(report.UnknownProbability)}</div>`;
+    const custom = report.CustomMatch;
+    const customSection = custom ? `<h2>自定义库联合匹配</h2><p class="muted">${custom.BankCount} 个自定义库与内置旧版库（ModelTrace 55a2e4a）在旧版特征空间中闭集匹配 · 校准 β ${Number(custom.Beta).toFixed(2)}。该结果不参与 v6 判定，概率仅在候选集合内比较。</p><div class="table-wrap bordered"><table><thead><tr><th>模型</th><th>来源</th><th>概率</th></tr></thead><tbody>${custom.Candidates.slice(0, 10).map(c => `<tr><td>${esc(c.DisplayName)}</td><td><span class="pill">${c.Custom ? '自定义' : '内置旧版'}</span> <span class="pill">${esc(c.Family)}</span></td><td>${scoreBar(c.Probability)}</td></tr>`).join('')}</tbody></table></div>` : '';
+    return `<h2>ModelTrace v6 归因</h2>${decision}<p class="muted">有效回答 ${report.UsedOutputs} · Absolute-Dominance v6 · ${esc(point)}（绝对概率 ≥ ${percent(th.tau_abs)}，领先次优 ≥ ${Number(th.dom_rival || 0).toFixed(2)}×，领先库外 ≥ ${Number(th.dom_u || 0).toFixed(2)}×）</p><div class="table-wrap bordered"><table><thead><tr><th>排序</th><th>候选模型</th><th>家族</th><th>归因概率</th><th>分布相似度</th></tr></thead><tbody>${table}</tbody></table></div><h2>家族概率</h2><div class="prob-list">${families}</div><p class="muted">仅对指纹库内的模型归因；库外或置信度不足时拒绝归因。gpt-6.1-sol 与 gpt-6-astra 输出分布非常接近，两者之间的分辨可能不准确。Claude Code 的系统提示词会影响模型偏好。</p>${customSection}`;
+}
+

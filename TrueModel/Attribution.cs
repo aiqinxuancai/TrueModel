@@ -3,7 +3,8 @@ using System.Text.RegularExpressions;
 
 namespace TrueModel;
 
-// Port of ModelTrace fingerprint.py at 60949ef; see THIRD-PARTY-NOTICES.md.
+// Legacy (v5) port of ModelTrace fingerprint.py at 60949ef; see THIRD-PARTY-NOTICES.md.
+// Custom fingerprint banks keep this fixed feature space. The default bank uses v6 (AttributionV6.cs).
 public static partial class Attribution
 {
     public static int[] ParseNumbers(string text)
@@ -162,6 +163,7 @@ public static partial class Attribution
     {
         using var document = JsonDocument.Parse(json);
         var bank = document.RootElement;
+        if (IsV6(bank)) { ValidateV6(bank, json); return; }
         var models = bank.GetProperty("models").EnumerateArray().ToArray();
         var ids = models.Select(m => m.GetProperty("id").GetString()).ToArray();
         if ((!allowIncomplete && ids.Length < 2) || ids.Length > 1000 || ids.Any(string.IsNullOrWhiteSpace) || ids.Distinct().Count() != ids.Length)
@@ -210,7 +212,8 @@ public static partial class Attribution
     public static Dictionary<string, object?> AnalyzeGlobal(IReadOnlyList<ProbeOutput> outputs, string json) => AnalyzeGlobal(outputs, [json]);
 
     // Banks are supplied in candidate priority order. The calibration bank is usually the default.
-    public static Dictionary<string, object?> AnalyzeGlobal(IReadOnlyList<ProbeOutput> outputs, IReadOnlyList<string> banks, int calibrationBankIndex = 0)
+    // A v6 calibration bank is scored with v6; other banks in the selection become the legacy custom-bank side match.
+    public static Dictionary<string, object?> AnalyzeGlobal(IReadOnlyList<ProbeOutput> outputs, IReadOnlyList<string> banks, int calibrationBankIndex = 0, string operatingPoint = "default")
     {
         if (banks.Count == 0) throw new InvalidOperationException("没有可用的指纹库");
         if (calibrationBankIndex < 0 || calibrationBankIndex >= banks.Count) throw new ArgumentOutOfRangeException(nameof(calibrationBankIndex));
@@ -218,13 +221,16 @@ public static partial class Attribution
         try
         {
             foreach (var bank in banks) documents.Add(JsonDocument.Parse(bank));
-            var candidates = SelectCandidates(documents.Select(d => d.RootElement));
+            var calibration = documents[calibrationBankIndex].RootElement;
+            if (IsV6(calibration))
+                return BuildV6WithCustomMatch(outputs, calibration, documents.Where((_, i) => i != calibrationBankIndex).Select(d => d.RootElement).ToArray(), operatingPoint);
+            var candidates = SelectCandidates(documents.Select(d => d.RootElement).Where(b => !IsV6(b)));
             return BuildGlobalReport(outputs, candidates, documents[calibrationBankIndex].RootElement);
         }
         finally { foreach (var document in documents) document.Dispose(); }
     }
 
-    private static Dictionary<string, object?> BuildGlobalReport(IReadOnlyList<ProbeOutput> outputs, BankCandidates[] banks, JsonElement calibrationBank)
+    private static Dictionary<string, object?> BuildGlobalReport(IReadOnlyList<ProbeOutput> outputs, BankCandidates[] banks, JsonElement calibrationBank, IReadOnlySet<string>? customIds = null)
     {
         var calibration = calibrationBank.GetProperty("calibration");
         var samples = Samples(outputs);
@@ -246,7 +252,7 @@ public static partial class Attribution
             return new { model = c.Model, display_name = c.DisplayName, probability = c.Probability,
                 profile_similarity = JsSimilarity(counts, profile.Model.GetProperty("counts").EnumerateArray().Select(x => x.GetInt32()).ToArray()),
                 score = c.Score, nuisance_score = marginal[profile.Index], family = c.Family, family_name = familyNames[c.Family],
-                conditional_probability = familyProbability > 0 ? c.Probability / familyProbability : 0 };
+                conditional_probability = familyProbability > 0 ? c.Probability / familyProbability : 0, custom = customIds?.Contains(c.Model) ?? false };
         }).ToArray();
         var winner = report.Candidates[0];
         var familyWinner = report.Families.MaxBy(f => f.Value);

@@ -53,6 +53,11 @@ public class WebTests
             Assert.Equal(count, settings.GetProperty("challengeCount").GetInt32());
         }
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync("/api/settings", new { challengeCount = 7, intervalMinutes = 0, maxConcurrency = 2, timeoutSeconds = 240 })).StatusCode);
+        Assert.Equal(3, (await client.GetFromJsonAsync<JsonElement>("/api/settings")).GetProperty("challengeConcurrency").GetInt32());
+        foreach (var concurrency in new[] { 0, 7 })
+            Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync("/api/settings", new { challengeCount = 3, challengeConcurrency = concurrency, maxConcurrency = 2 })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await client.PutAsJsonAsync("/api/settings", new { challengeCount = 3, challengeConcurrency = 6, maxConcurrency = 2 })).StatusCode);
+        Assert.Equal(6, (await client.GetFromJsonAsync<JsonElement>("/api/settings")).GetProperty("challengeConcurrency").GetInt32());
         foreach (var effort in new[] { "default", "none", "minimal", "low", "medium", "high", "xhigh" })
         {
             Assert.Equal(HttpStatusCode.NoContent, (await client.PutAsJsonAsync("/api/settings", new { challengeCount = 3, intervalMinutes = 0, maxConcurrency = 2, timeoutSeconds = 240, candyReasoningEffort = effort })).StatusCode);

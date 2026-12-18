@@ -47,6 +47,11 @@ public class EmptyBankTests
         Attribution.Validate(json, allowIncomplete: true);
         Assert.Throws<FormatException>(() => Attribution.Validate(json));
         Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync("/api/banks", new { name = "导入空库", json })).StatusCode);
+        // v6 banks are trained as a whole and only serve as the default bank.
+        var v6 = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Assets", "unified_bank.json"));
+        var importV6 = await client.PostAsJsonAsync("/api/banks", new { name = "v6", json = v6 });
+        Assert.Equal(HttpStatusCode.BadRequest, importV6.StatusCode);
+        Assert.Contains("默认库", (await importV6.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
         Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync(route + "/activate", new { })).StatusCode);
         var counts = Enumerable.Repeat(1, 355).ToArray();
         Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(route + "/models", new { model = "first", displayName = "first", family = "custom", counts })).StatusCode);

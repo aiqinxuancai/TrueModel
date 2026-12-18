@@ -107,7 +107,7 @@ using (var scope = app.Services.CreateScope())
         using (var reader = await command.ExecuteReaderAsync())
             while (await reader.ReadAsync()) columns.Add(reader.GetString(1));
         var additions = table == "Settings"
-            ? new Dictionary<string, string> { ["AttributionLanguage"] = "TEXT NOT NULL DEFAULT 'zh'", ["CandyLanguage"] = "TEXT NOT NULL DEFAULT 'zh'", ["Candy2Language"] = "TEXT NOT NULL DEFAULT 'zh'", ["Candy3Language"] = "TEXT NOT NULL DEFAULT 'zh'", ["WorldMapLanguage"] = "TEXT NOT NULL DEFAULT 'zh'", ["CraneRidingLanguage"] = "TEXT NOT NULL DEFAULT 'zh'", ["CraneRidingReasoningEffort"] = "TEXT NOT NULL DEFAULT 'medium'", ["DetectionMethod"] = "TEXT NOT NULL DEFAULT 'modeltrace'", ["HlwySampleCount"] = "INTEGER NOT NULL DEFAULT 100", ["HlwyConcurrency"] = "INTEGER NOT NULL DEFAULT 5", ["HlwyAntiTarget"] = "INTEGER NOT NULL DEFAULT 0", ["HlwyBaselinesJson"] = "TEXT NOT NULL DEFAULT ''", ["JuiceReasoningEffort"] = "TEXT NOT NULL DEFAULT 'default'" }
+            ? new Dictionary<string, string> { ["AttributionLanguage"] = "TEXT NOT NULL DEFAULT 'zh'", ["CandyLanguage"] = "TEXT NOT NULL DEFAULT 'zh'", ["Candy2Language"] = "TEXT NOT NULL DEFAULT 'zh'", ["Candy3Language"] = "TEXT NOT NULL DEFAULT 'zh'", ["WorldMapLanguage"] = "TEXT NOT NULL DEFAULT 'zh'", ["CraneRidingLanguage"] = "TEXT NOT NULL DEFAULT 'zh'", ["CraneRidingReasoningEffort"] = "TEXT NOT NULL DEFAULT 'medium'", ["DetectionMethod"] = "TEXT NOT NULL DEFAULT 'modeltrace'", ["HlwySampleCount"] = "INTEGER NOT NULL DEFAULT 100", ["HlwyConcurrency"] = "INTEGER NOT NULL DEFAULT 5", ["ChallengeConcurrency"] = "INTEGER NOT NULL DEFAULT 3", ["HlwyAntiTarget"] = "INTEGER NOT NULL DEFAULT 0", ["HlwyBaselinesJson"] = "TEXT NOT NULL DEFAULT ''", ["JuiceReasoningEffort"] = "TEXT NOT NULL DEFAULT 'default'" }
             : new Dictionary<string, string> { ["DetectionSettingsJson"] = "TEXT NULL", ["BankSelectionJson"] = "TEXT NULL" };
         foreach (var column in additions)
             if (!columns.Contains(column.Key))
@@ -274,7 +274,7 @@ using (var scope = app.Services.CreateScope())
     if (!await db.Banks.AnyAsync(b => b.IsDefault))
     {
         Attribution.Validate(defaultJson);
-        db.Banks.Add(new FingerprintBank { Name = "ModelTrace 55a2e4a", Json = defaultJson, Active = true, IsDefault = true, Sha256 = defaultHash });
+        db.Banks.Add(new FingerprintBank { Name = DefaultBanks.EmbeddedName, Json = defaultJson, Active = true, IsDefault = true, Sha256 = defaultHash });
     }
     if (!await db.Settings.AnyAsync()) db.Settings.Add(new AppSettings());
     if (!await db.Administrators.AnyAsync())
@@ -296,6 +296,18 @@ using (var scope = app.Services.CreateScope())
             SELECT json_array(json_object('Id', b.Id, 'Sha256', b.Sha256)) FROM Banks b WHERE b.Id = Runs.BankId)
         WHERE Status = 'Queued' AND BankId <> 0 AND BankSelectionJson IS NULL;
         """);
+    // v6 cannot score a legacy-format default bank, so replace it in place (same ID). Queued runs keep their snapshots,
+    // and a v6 default (embedded or downloaded) is never replaced.
+    var currentDefault = await db.Banks.SingleOrDefaultAsync(b => b.IsDefault);
+    if (currentDefault is not null && !Attribution.IsV6(currentDefault.Json))
+    {
+        Attribution.Validate(defaultJson);
+        currentDefault.Name = DefaultBanks.EmbeddedName;
+        currentDefault.Json = defaultJson;
+        currentDefault.Sha256 = defaultHash;
+        currentDefault.ImportedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync();
+    }
 }
 app.UseDefaultFiles();
 app.UseStaticFiles();
@@ -658,8 +670,8 @@ api.MapPost("/banks/empty", async (EmptyBankInput input, AppDb db, CancellationT
 {
     if (string.IsNullOrWhiteSpace(input.Name) || input.Name.Length > 200)
         return Results.BadRequest(new { error = "请填写指纹库名称（最多 200 字符）" });
-    var template = await db.Banks.Where(b => b.IsDefault).Select(b => b.Json).SingleAsync(token);
-    var json = Attribution.CreateEmptyBank(template);
+    // Custom banks use the fixed legacy feature space (the v6 default bank cannot be extended without retraining).
+    var json = Attribution.CreateEmptyBank(Attribution.LegacyBank);
     var bank = new FingerprintBank { Name = input.Name.Trim(), Json = json,
         Sha256 = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(json))) };
     db.Banks.Add(bank);
@@ -669,7 +681,12 @@ api.MapPost("/banks/empty", async (EmptyBankInput input, AppDb db, CancellationT
 api.MapPost("/banks", async (BankInput input, AppDb db) =>
 {
     if (string.IsNullOrWhiteSpace(input.Name) || input.Json.Length > 10_000_000) return Results.BadRequest();
-    try { Attribution.Validate(input.Json, allowIncomplete: true); }
+    try
+    {
+        if (Attribution.IsV6(input.Json))
+            return Results.BadRequest(new { error = "v6 指纹库只能作为默认库使用；请在指纹库页面点击“从上游更新默认库”" });
+        Attribution.Validate(input.Json, allowIncomplete: true);
+    }
     catch (Exception e) when (e is System.Text.Json.JsonException or FormatException or KeyNotFoundException or InvalidOperationException or IndexOutOfRangeException) { return Results.BadRequest(new { error = "Invalid ModelTrace bank" }); }
     var bank = new FingerprintBank { Name = input.Name, Json = input.Json, Sha256 = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(input.Json))) };
     db.Banks.Add(bank); await db.SaveChangesAsync(); return Results.Ok(new { bank.Id });
@@ -699,6 +716,7 @@ api.MapPut("/settings", async (JsonElement payload, AppDb db) =>
     catch (JsonException) { return Results.BadRequest(); }
     if (input is null) return Results.BadRequest();
     if (input.IntervalMinutes < 0 || input.IntervalMinutes > 525600 || input.MaxConcurrency is < 1 or > 16 || input.TimeoutSeconds is < 5 or > 600 || input.ChallengeCount is < 3 or > 6) return Results.BadRequest();
+    if (input.ChallengeConcurrency is < 1 or > 6) return Results.BadRequest(new { error = "挑战并发数需在 1–6 之间" });
     if (!CandyProbe.ValidReasoningEffort(input.CandyReasoningEffort)) return Results.BadRequest(new { error = "不支持的糖果思考等级" });
     if (!CandyProbe.ValidReasoningEffort(input.JuiceReasoningEffort)) return Results.BadRequest(new { error = "不支持的 Juice 思考等级" });
     if (!CandyProbe.ValidReasoningEffort(input.CraneRidingReasoningEffort)) return Results.BadRequest(new { error = "不支持的丹顶鹤骑行思考等级" });
@@ -726,6 +744,7 @@ api.MapPut("/settings", async (JsonElement payload, AppDb db) =>
     if (payload.EnumerateObject().Any(p => p.Name.Equals("craneRidingLanguage", StringComparison.OrdinalIgnoreCase))) settings.CraneRidingLanguage = input.CraneRidingLanguage;
     if (payload.EnumerateObject().Any(p => p.Name.Equals("craneRidingReasoningEffort", StringComparison.OrdinalIgnoreCase))) settings.CraneRidingReasoningEffort = input.CraneRidingReasoningEffort;
     settings.IntervalMinutes = input.IntervalMinutes; settings.MaxConcurrency = input.MaxConcurrency; settings.TimeoutSeconds = 240; settings.ChallengeCount = input.ChallengeCount;
+    if (payload.EnumerateObject().Any(p => p.Name.Equals("challengeConcurrency", StringComparison.OrdinalIgnoreCase))) settings.ChallengeConcurrency = input.ChallengeConcurrency;
     settings.NextRunAt = input.IntervalMinutes > 0 ? DateTime.UtcNow.AddMinutes(input.IntervalMinutes) : null;
     await db.SaveChangesAsync(); return Results.NoContent();
 });

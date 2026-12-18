@@ -6,14 +6,102 @@ namespace TrueModel.Tests;
 
 public class AttributionTests
 {
-    private static string Bank => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Assets", "unified_bank.json"));
+    // Legacy (fixed feature space) bank used by custom fingerprints; the default bank is v6.
+    private static string Bank => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Assets", "legacy_bank.json"));
+    private static string V6Bank => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Assets", "unified_bank.json"));
+    private static readonly ProbeOutput Counting = new(string.Join(',', Enumerable.Range(1, 310)), 310);
+
+    [Fact]
+    public void DefaultV6BankReportsOpenSetProbabilities()
+    {
+        Assert.True(Attribution.IsV6(V6Bank));
+        Assert.False(Attribution.IsV6(Bank));
+        Attribution.Validate(V6Bank);
+        var report = JsonSerializer.SerializeToElement(Attribution.AnalyzeGlobal([Counting], [V6Bank]));
+        var rows = report.GetProperty("results").EnumerateArray().ToArray();
+        Assert.Equal("v6", report.GetProperty("engine").GetString());
+        Assert.Equal(22, rows.Length);
+        Assert.Contains(rows, r => r.GetProperty("model").GetString() == "gpt-6.2-sol");
+        Assert.Contains(rows, r => r.GetProperty("model").GetString() == "claude-haiku-5-5");
+        var unknown = report.GetProperty("unknown_probability").GetDouble();
+        Assert.Equal(1, rows.Sum(r => r.GetProperty("probability").GetDouble()) + unknown, 10);
+        Assert.Equal(1, report.GetProperty("family_probabilities").EnumerateArray().Sum(f => f.GetProperty("probability").GetDouble()) + unknown, 10);
+        // A counting sequence is not a model fingerprint: v6 must abstain instead of naming the closest model.
+        Assert.Equal("reject", report.GetProperty("decision").GetString());
+        Assert.Equal("outside_library_or_incompatible", report.GetProperty("reject_reason").GetString());
+        Assert.Equal(JsonValueKind.Null, report.GetProperty("accepted_model").ValueKind);
+        Assert.Equal("default", report.GetProperty("operating_point").GetString());
+        Assert.False(report.TryGetProperty("custom_match", out _));
+    }
+
+    [Fact]
+    public void V6RefusalAndShortOutputNeverProduceIdentity()
+    {
+        Assert.Throws<InvalidOperationException>(() => Attribution.AnalyzeGlobal([new("I cannot comply", 310)], [V6Bank]));
+        Assert.Throws<InvalidOperationException>(() => Attribution.AnalyzeGlobal([new(string.Join(',', Enumerable.Range(1, 100)), 310)], [V6Bank]));
+        var mixed = JsonSerializer.SerializeToElement(Attribution.AnalyzeGlobal([Counting, new("refused", 310)], [V6Bank]));
+        Assert.Equal(1, mixed.GetProperty("used_outputs").GetInt32());
+        Assert.Equal(new[] { true, false }, mixed.GetProperty("diagnostics").EnumerateArray().Select(d => d.GetProperty("accepted").GetBoolean()));
+    }
+
+    [Fact]
+    public void V6DefaultReportsCustomBanksAsSeparateLegacyMatch()
+    {
+        var empty = Attribution.CreateEmptyBank(Attribution.LegacyBank);
+        var custom = Attribution.Enroll(empty, "local-model", "Local", "custom", [Counting, Counting, Counting]);
+        var overriding = Attribution.Enroll(empty, "gpt-6-sol", "Local GPT", "custom", [Counting, Counting, Counting]);
+        var report = JsonSerializer.SerializeToElement(Attribution.AnalyzeGlobal([Counting], [custom, overriding, V6Bank], calibrationBankIndex: 2));
+        Assert.Equal("v6", report.GetProperty("engine").GetString());
+        var rows = report.GetProperty("results").EnumerateArray().ToDictionary(r => r.GetProperty("model").GetString()!);
+        Assert.Equal(22, rows.Count);
+        Assert.DoesNotContain("local-model", rows.Keys);
+        Assert.Equal("gpt-6-sol", rows["gpt-6-sol"].GetProperty("display_name").GetString());
+        var match = report.GetProperty("custom_match");
+        Assert.Equal(2, match.GetProperty("custom_bank_count").GetInt32());
+        var candidates = match.GetProperty("results").EnumerateArray().ToDictionary(r => r.GetProperty("model").GetString()!);
+        Assert.Equal(17, candidates.Count);
+        Assert.True(candidates["local-model"].GetProperty("custom").GetBoolean());
+        Assert.True(candidates["gpt-6-sol"].GetProperty("custom").GetBoolean());
+        Assert.Equal("Local GPT", candidates["gpt-6-sol"].GetProperty("display_name").GetString());
+        Assert.False(candidates["claude-opus-5-5"].GetProperty("custom").GetBoolean());
+        Assert.Equal(1, candidates.Values.Sum(c => c.GetProperty("probability").GetDouble()), 10);
+        using var legacy = JsonDocument.Parse(Attribution.LegacyBank);
+        Assert.Equal(legacy.RootElement.GetProperty("calibration").GetProperty("1").GetProperty("beta").GetDouble(), match.GetProperty("calibration").GetProperty("beta").GetDouble());
+    }
+
+    [Fact]
+    public void V6BanksCannotBeExtendedDirectlyAndRejectInconsistentTensors()
+    {
+        Assert.Throws<InvalidOperationException>(() => Attribution.CreateEmptyBank(V6Bank));
+        Assert.Throws<InvalidOperationException>(() => Attribution.Enroll(V6Bank, "local", "Local", "custom", [Counting, Counting, Counting]));
+        var missingModel = JsonNode.Parse(V6Bank)!;
+        missingModel["models"]!.AsArray().RemoveAt(0);
+        Assert.Throws<FormatException>(() => Attribution.Validate(missingModel.ToJsonString()));
+        var wrongCount = JsonNode.Parse(V6Bank)!;
+        wrongCount["v6_portable"]!["M"] = 21;
+        Assert.Throws<FormatException>(() => Attribution.Validate(wrongCount.ToJsonString()));
+    }
+
+    [Fact]
+    public void ChallengesUseUpstreamLengthsAndDistinctWording()
+    {
+        for (var attempt = 0; attempt < 20; attempt++)
+        {
+            var challenges = Challenges.Generate(4);
+            Assert.Equal(4, challenges.Select(c => c.ExpectedCount).Distinct().Count());
+            Assert.All(challenges, c => Assert.InRange(c.ExpectedCount, 308, 342));
+            var compact = challenges.Select(c => string.Concat(c.Prompt.Where(ch => !char.IsWhiteSpace(ch)))).ToArray();
+            Assert.Equal(4, compact.Select(p => p[..p.IndexOf('。')]).Distinct().Count());
+            Assert.All(compact, p => Assert.Contains("355", p));
+        }
+    }
     [Fact]
     public void ParsesLongestNumericRunAndRejectsOutOfRange()
     {
         Assert.Equal(new[] { 1, 2, 355 }, Attribution.ParseNumbers("12 words 1, 2, 355, 356, 0"));
     }
     [Fact]
-    public void DefaultBankProducesNormalizedCandidateAndFamilyProbabilities()
+    public void LegacyBankProducesNormalizedCandidateAndFamilyProbabilities()
     {
         Attribution.Validate(Bank);
         var report = Attribution.Analyze([new(string.Join(',', Enumerable.Range(1, 310)), 310)], Bank);

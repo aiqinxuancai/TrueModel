@@ -37,3 +37,9 @@ public sealed class DefaultBankUpdater(HttpClient client)
     }
 }
 public sealed record BankUpdateResult(int Id, bool Updated, string Commit);
+
+public static class DefaultBanks
+{
+    // Upstream commit of the embedded Assets/unified_bank.json (Absolute-Dominance v6, 22 models).
+    public const string EmbeddedName = "ModelTrace 09a0ae5";
+}

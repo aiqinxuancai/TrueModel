@@ -8,9 +8,10 @@ namespace TrueModel.Tests;
 public class NativeDetectionTests
 {
     [Fact]
-    public void ScoresMatchLocalModelTraceForActualResponses()
+    public void LegacyScoresMatchLocalModelTraceForActualResponses()
     {
-        var bank = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Assets/unified_bank.json"));
+        // Custom banks still use the legacy (60949ef) algorithm against the 55a2e4a bank.
+        var bank = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Assets/legacy_bank.json"));
         using var fixtures = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures/modeltrace-replay.json")));
         foreach (var fixture in fixtures.RootElement.EnumerateArray())
         {
@@ -61,6 +62,22 @@ public class NativeDetectionTests
     }
 
     [Fact]
+    public async Task RunsChallengesConcurrentlyAndKeepsChallengeOrder()
+    {
+        var handler = new ConcurrentHandler();
+        var engine = new ModelTraceClient(new HttpClient(handler));
+        var bank = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Assets/unified_bank.json"));
+        var report = await engine.Test("https://example.test", "test-secret", "mock", bank, 5, CancellationToken.None, challengeConcurrency: 3);
+        Assert.Equal(3, handler.MaxInFlight);
+        var responses = report.GetProperty("responses").EnumerateArray().ToArray();
+        Assert.Equal(5, responses.Length);
+        foreach (var response in responses)
+            Assert.Equal(handler.Answers[response.GetProperty("Prompt").GetString()!], response.GetProperty("Text").GetString());
+        Assert.Equal(5, report.GetProperty("result").GetProperty("used_outputs").GetInt32());
+        Assert.Equal(3, report.GetProperty("result").GetProperty("api_test").GetProperty("concurrency").GetInt32());
+    }
+
+    [Fact]
     public async Task RejectsTruncationAndFallsBackToAnthropic()
     {
         var handler = new RecordingHandler { TruncateOpenAi = true };
@@ -70,6 +87,33 @@ public class NativeDetectionTests
         Assert.Equal(2, handler.Requests.Count);
         Assert.All(handler.Requests, body => Assert.Equal("prompt", TestConversation.Prompt(body)));
         Assert.Equal(4096, handler.Requests[1].GetProperty("max_tokens").GetInt32());
+    }
+
+    private sealed class ConcurrentHandler : HttpMessageHandler
+    {
+        private int inFlight, started;
+        public int MaxInFlight;
+        public System.Collections.Concurrent.ConcurrentDictionary<string, string> Answers { get; } = new();
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            var prompt = TestConversation.Prompt(JsonSerializer.Deserialize<JsonElement>(await request.Content!.ReadAsStringAsync(token)))!;
+            if (CandyTestPrompts.IsCandy(prompt) || !prompt.Contains("355")) return TestConversation.ResponsesOk("21");
+            var order = Interlocked.Increment(ref started);
+            var current = Interlocked.Increment(ref inFlight);
+            InterlockedMax(ref MaxInFlight, current);
+            // Earlier challenges finish later, so completion order differs from challenge order.
+            await Task.Delay(TimeSpan.FromMilliseconds(250 - order * 40), token);
+            Interlocked.Decrement(ref inFlight);
+            var text = string.Join(',', Enumerable.Range(order, 310).Select(n => (n - 1) % 355 + 1));
+            Answers[prompt] = text;
+            return TestConversation.ResponsesOk(text);
+        }
+
+        private static void InterlockedMax(ref int target, int value)
+        {
+            int observed;
+            while ((observed = Volatile.Read(ref target)) < value && Interlocked.CompareExchange(ref target, value, observed) != observed) { }
+        }
     }
 
     private sealed class RecordingHandler : HttpMessageHandler

@@ -48,7 +48,7 @@ function updateFingerprintBankOptions() {
     $('fingerprintBankLabel').textContent = accumulate ? '目标自定义库' : '基础指纹库';
     $('fingerprintSaveHint').textContent = accumulate
         ? '按模型标识写入目标库。已有指纹会累加本次样本，新的标识会添加到库中。'
-        : '请选择身份可信的来源模型。采集成功后自动启用生成的自定义库。';
+        : '请选择身份可信的来源模型。采集成功后自动启用生成的自定义库。自定义指纹使用旧版特征空间，检测时与内置旧版库联合匹配，结果单独显示，不影响 v6 判定。';
     $('fingerprintStatus').textContent = '';
     loadFingerprintModelOptions();
 }

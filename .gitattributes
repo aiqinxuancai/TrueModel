@@ -63,3 +63,6 @@
 #*.PDF   diff=astextplain
 #*.rtf   diff=astextplain
 #*.RTF   diff=astextplain
+
+# Keep the embedded ModelTrace v6 bank byte-identical to upstream (hash-based update detection).
+TrueModel/Assets/unified_bank.json -text

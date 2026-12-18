@@ -82,14 +82,14 @@
             </div>
             <div id="stats" class="stats"></div>
 
-            <div class="card overview-group" data-overview-group="accurate">
+            <div class="card overview-group" data-overview-group="today">
               <div class="card-header">
                 <div>
-                  <h2><button type="button" class="overview-group-toggle" aria-expanded="true" aria-controls="accurateModelTable accurateModelHint" aria-label="收起最近归因正确率 ≥80% 分组"><i data-lucide="badge-check" aria-hidden="true"></i><span class="overview-group-name">最近归因正确率 ≥80%</span><span id="accurateModelCount" class="count">0</span><i data-lucide="chevron-down" class="overview-group-chevron" aria-hidden="true"></i></button></h2>
-                  <p id="accurateModelHint" class="card-hint">按最近 10 次检测中归因一致的占比筛选；不足 10 次按实际次数计算，失败或无归因结果计为不正确。</p>
+                  <h2><button type="button" class="overview-group-toggle" aria-expanded="true" aria-controls="todayModelTable todayModelHint" aria-label="收起最近检测分组"><i data-lucide="history" aria-hidden="true"></i><span class="overview-group-name">最近检测</span><span id="todayModelCount" class="count">0</span><i data-lucide="chevron-down" class="overview-group-chevron" aria-hidden="true"></i></button></h2>
+                  <p id="todayModelHint" class="card-hint">今天（本地时间）完成过检测的模型，含失败的检测，按最近检测时间从新到旧排列；跨天后自动清空。</p>
                 </div>
               </div>
-              <div id="accurateModelTable" class="table-wrap" tabindex="0" aria-label="最近归因正确率达标模型表">
+              <div id="todayModelTable" class="table-wrap" tabindex="0" aria-label="今日检测过的模型表">
                 <table>
                   <thead>
                     <tr>
@@ -99,14 +99,14 @@
                       <th>状态</th>
                       <th>耗时</th>
                       <th>归因模型</th>
-                      <th title="模型自报值，仅供参考"><span class="juice-cell">Juice <button data-refresh-group="accurate" data-probe="juice" class="icon-button juice-refresh" title="刷新最近归因正确率 ≥80% 分组 GPT 模型的 Juice" aria-label="刷新最近归因正确率 ≥80% 分组的 Juice"><i data-lucide="refresh-cw"></i></button></span></th>
-                      <th><span class="juice-cell">糖果 <button data-refresh-group="accurate" data-probe="candy" class="icon-button juice-refresh" title="刷新最近归因正确率 ≥80% 分组模型的糖果" aria-label="刷新最近归因正确率 ≥80% 分组的糖果"><i data-lucide="refresh-cw"></i></button></span></th>
+                      <th title="模型自报值，仅供参考"><span class="juice-cell">Juice <button data-refresh-group="today" data-probe="juice" class="icon-button juice-refresh" title="刷新最近检测分组 GPT 模型的 Juice" aria-label="刷新最近检测分组的 Juice"><i data-lucide="refresh-cw"></i></button></span></th>
+                      <th><span class="juice-cell">糖果 <button data-refresh-group="today" data-probe="candy" class="icon-button juice-refresh" title="刷新最近检测分组模型的糖果" aria-label="刷新最近检测分组的糖果"><i data-lucide="refresh-cw"></i></button></span></th>
                       <th title="手动开始，不参与完整检测流程；点击缩略图查看最近 20 次记录">丹顶鹤骑行</th>
                       <th>最近检测</th>
                       <th>操作</th>
                     </tr>
                   </thead>
-                  <tbody id="accurateModelRows"></tbody>
+                  <tbody id="todayModelRows"></tbody>
                 </table>
               </div>
             </div>
@@ -354,6 +354,17 @@
                       <span class="input-hint">题目数量越多，检测越精准但耗时越长</span>
                     </div>
                   </div>
+                  <div class="setting-group">
+                    <label for="mt-concurrency">
+                      <span class="label-text">挑战并发数</span>
+                      <span class="label-hint">单个模型同时发送的挑战请求数，范围 1–6，默认 3</span>
+                    </label>
+                    <div class="input-wrapper">
+                      <input id="mt-concurrency" name="challengeConcurrency" type="number" min="1" max="6" value="3" required />
+                      <span class="input-hint">与模型并发数相乘即最大挑战请求并发；遇到限流可调低</span>
+                    </div>
+                  </div>
+                  <p class="notice info">归因采用 ModelTrace v6（Absolute-Dominance）：多视角指纹联合判定，未收录模型或置信度不足时拒绝归因并给出库外概率。</p>
                 </div>
               </div>
 

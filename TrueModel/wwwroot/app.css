@@ -492,9 +492,10 @@ td code { font-size: 12px; }
 .badge.Cancelled, .badge.Pending { background: var(--neutral-soft); color: var(--muted); }
 @keyframes pulse { 50% { opacity: 0.25; } }
 
-.attribution-match, .attribution-mismatch { display: inline-block; padding: 1px 9px; border-radius: 7px; font-weight: 500; line-height: 20px; overflow-wrap: anywhere; }
+.attribution-match, .attribution-mismatch, .attribution-rejected { display: inline-block; padding: 1px 9px; border-radius: 7px; font-weight: 500; line-height: 20px; overflow-wrap: anywhere; }
 .attribution-match { background: var(--success-soft); color: var(--success); }
 .attribution-mismatch { background: var(--warning-soft); color: var(--warning); box-shadow: inset 0 0 0 1px var(--warning-border); }
+.attribution-rejected { background: var(--danger-soft); color: var(--danger); box-shadow: inset 0 0 0 1px var(--danger-border); cursor: help; }
 
 /* Recent results dots */
 .recent-model-cell { min-width: 190px; }
@@ -505,6 +506,9 @@ td code { font-size: 12px; }
 .recent-dot.failure { background: #ef4444; }
 .recent-dot.mismatch { background: #f59e0b; }
 .recent-dot.unknown { background: #94a3b8; }
+.recent-dot.rejected { background: #a855f7; }
+tr.unknown-row td { color: var(--muted); background: var(--neutral-soft); }
+tr.winner td { background: var(--success-soft); }
 .recent-model-time { display: block; font-size: 11.5px; white-space: nowrap; }
 .recent-tooltip {
   position: fixed;

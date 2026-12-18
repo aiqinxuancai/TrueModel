@@ -11,6 +11,56 @@ namespace TrueModel.Tests;
 
 public class DefaultBankUpgradeTests
 {
+    [Fact]
+    public async Task StartupReplacesLegacyDefaultBankWithEmbeddedV6InPlace()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "truemodel-v6-upgrade-" + Guid.NewGuid());
+        Directory.CreateDirectory(directory);
+        WebApplicationFactory<Program> CreateFactory() => new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+            builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["DataDirectory"] = directory,
+                ["ConnectionStrings:Default"] = $"Data Source={Path.Combine(directory, "test.db")}",
+                ["Admin:Password"] = "test-password-123!", ["Desktop:Enabled"] = "false",
+                ["Logging:LogLevel:Default"] = "Warning"
+            })));
+        static string Hash(string json) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(json)));
+        var embedded = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Assets", "unified_bank.json"));
+        var legacyHash = Hash(Attribution.LegacyBank);
+        int id;
+        await using (var factory = CreateFactory())
+        {
+            using var client = factory.CreateClient();
+            using var scope = factory.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDb>();
+            var bank = await db.Banks.SingleAsync();
+            Assert.True(bank.IsDefault);
+            Assert.Equal(DefaultBanks.EmbeddedName, bank.Name);
+            Assert.Equal(Hash(embedded), bank.Sha256);
+            id = bank.Id;
+            // Simulate an installation whose default bank predates v6, with a queued run referencing its snapshot.
+            bank.Name = "ModelTrace 55a2e4a";
+            bank.Json = Attribution.LegacyBank;
+            bank.Sha256 = legacyHash;
+            await db.SaveChangesAsync();
+            await FingerprintBankSnapshot.Remember(db, [bank]);
+        }
+        for (var restart = 0; restart < 2; restart++)
+        {
+            await using var factory = CreateFactory();
+            using var client = factory.CreateClient();
+            using var scope = factory.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDb>();
+            var bank = await db.Banks.SingleAsync();
+            Assert.Equal(id, bank.Id);
+            Assert.True(bank.IsDefault);
+            Assert.True(Attribution.IsV6(bank.Json));
+            Assert.Equal(DefaultBanks.EmbeddedName, bank.Name);
+            Assert.Equal(Hash(embedded), bank.Sha256);
+            Assert.Equal(Attribution.LegacyBank, (await db.FingerprintBankSnapshots.SingleAsync(s => s.Sha256 == legacyHash)).Json);
+        }
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

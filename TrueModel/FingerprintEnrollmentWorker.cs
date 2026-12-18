@@ -56,6 +56,13 @@ public static class FingerprintTaskEndpoints
             where m.Id == id select new { ModelName = m.Name, KeyName = k.Name, SiteName = s.Name }).SingleOrDefaultAsync(token);
         if (target is null) return Results.NotFound(new { error = "来源模型不存在" });
         var language = await db.Settings.Select(s => s.AttributionLanguage).SingleAsync(token);
+        // A v6 base bank cannot be extended without retraining; new custom banks start from the legacy feature space.
+        if (!input.Accumulate && Attribution.IsV6(template.Json))
+        {
+            var legacy = Attribution.LegacyBank;
+            template = new FingerprintBank { Id = template.Id, Name = $"{template.Name}（自定义特征空间）", Json = legacy,
+                Sha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(legacy))) };
+        }
         if (!input.Accumulate) await FingerprintBankSnapshot.Remember(db, [template], token);
         var task = new FingerprintTask
         {

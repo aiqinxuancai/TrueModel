@@ -73,7 +73,7 @@ public class DetectionDeletionTests
             return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt32();
         }
         await Token(); await client.PostAsJsonAsync("/api/login", new { username = "admin", password = "test-password-123!" }); await Token();
-        (await client.PutAsJsonAsync("/api/settings", new { challengeCount = 3, intervalMinutes = 0, maxConcurrency = 1, timeoutSeconds = 240 })).EnsureSuccessStatusCode();
+        (await client.PutAsJsonAsync("/api/settings", new { challengeCount = 3, challengeConcurrency = 3, intervalMinutes = 0, maxConcurrency = 1, timeoutSeconds = 240 })).EnsureSuccessStatusCode();
         var site = await Create("/api/sites", new { name = "site", baseUrl = "https://mock.test" });
         var key = await Create($"/api/sites/{site}/keys", new { name = "key", value = "secret" });
         var deleted = await Create($"/api/keys/{key}/models", new { name = "blocked" });
@@ -106,7 +106,8 @@ public class DetectionDeletionTests
         var removedRun = runs.EnumerateArray().Single(r => r.GetProperty("id").GetInt32() == empty);
         Assert.Equal("Cancelled", removedRun.GetProperty("status").GetString());
         Assert.Equal(0, removedRun.GetProperty("total").GetInt32());
-        Assert.Equal(1, handler.BlockedRequests);
+        // All three challenges of the deleted model were in flight concurrently and were cancelled together.
+        Assert.Equal(3, handler.BlockedRequests);
         var results = await client.GetFromJsonAsync<JsonElement>("/api/results");
         Assert.All(results.EnumerateArray(), r => Assert.Contains(r.GetProperty("modelId").GetInt32(), new[] { kept, queuedKept }));
     }

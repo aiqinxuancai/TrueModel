@@ -57,8 +57,9 @@ public class PromptLanguageTests
         var responses = await FingerprintEnrollment.Collect(client, "https://mock.test", "secret", "model", 45, CancellationToken.None, "ja");
         Assert.Equal(45, responses.Length);
         Assert.Equal(45, handler.Prompts.Count);
-        Assert.Equal(41, responses.Take(41).Select(r => r.ExpectedCount).Distinct().Count());
-        Assert.Equal(4, responses.Skip(41).Select(r => r.ExpectedCount).Distinct().Count());
+        Assert.Equal(35, responses.Take(35).Select(r => r.ExpectedCount).Distinct().Count());
+        Assert.Equal(10, responses.Skip(35).Select(r => r.ExpectedCount).Distinct().Count());
+        Assert.All(responses, r => Assert.InRange(r.ExpectedCount, Challenges.MinimumLength, Challenges.MaximumLength));
     }
 
     [Fact]

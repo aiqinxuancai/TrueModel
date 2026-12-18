@@ -2,11 +2,16 @@
 
 TrueModel 的 C# 挑战生成、接口适配和归因算法移植自
 [xqy2006/ModelTrace](https://github.com/xqy2006/ModelTrace)。
-参考文件：fingerprint.py、enrollment.py、static/challenge-browser.js。
-参考提交：60949ef522a84f66b1236b459308b48028d36949。
+参考文件：fingerprint.py、v6_portable.py、enrollment.py、static/fingerprint-core.js、static/challenge-browser.js。
+参考提交：09a0ae5009d943aa6cb5dd3c914b83b7e70826ac（Absolute-Dominance v6 推理、挑战提示词与并发测试）；
+自定义库沿用的旧版算法参考提交：60949ef522a84f66b1236b459308b48028d36949。
 TrueModel/Assets/unified_bank.json 保留上游 data/unified_bank.json 原始文件，
-指纹库提交：55a2e4a55170423b484d701e9a82ab62b268c811，SHA-256：
-6A678E6C73EB015C1C507D61CDD1313B41916D55186BB65920D1BF119EC5009E。
+指纹库提交：09a0ae5009d943aa6cb5dd3c914b83b7e70826ac，SHA-256：
+A41605DEC778F8BCC755C3581E60D418C77FCE135DBBE32FED3B9BCA8A941CA2。
+TrueModel/Assets/legacy_bank.json 为旧版 data/unified_bank.json（指纹库提交
+55a2e4a55170423b484d701e9a82ab62b268c811，SHA-256：
+6A678E6C73EB015C1C507D61CDD1313B41916D55186BB65920D1BF119EC5009E），
+用作自定义库的固定特征空间与联合匹配基准。
 
 运行时为纯 C#，不包含或调用 Python；下列许可适用于移植部分与指纹库。
 

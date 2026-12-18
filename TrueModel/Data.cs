@@ -197,6 +197,8 @@ public sealed class AppSettings
     public int MaxConcurrency { get; set; } = 2;
     public int TimeoutSeconds { get; set; } = 240;
     public int ChallengeCount { get; set; } = 3;
+    // Parallel ModelTrace challenge requests per model (upstream API test default: 3).
+    public int ChallengeConcurrency { get; set; } = 3;
     public string CandyReasoningEffort { get; set; } = "default";
     public string JuiceReasoningEffort { get; set; } = "default";
     public DateTime? NextRunAt { get; set; }

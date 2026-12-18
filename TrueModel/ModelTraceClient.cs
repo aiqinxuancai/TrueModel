@@ -1102,27 +1102,43 @@ public sealed partial class ModelTraceClient(HttpClient client, JuiceHistory? ju
     }
 
     public Task<JsonElement> Test(string baseUrl, string key, string model, string bank, int challengeCount, CancellationToken token, string candyReasoningEffort = "default", string juiceReasoningEffort = "default",
-        string attributionLanguage = "zh", string candyLanguage = "zh", string candy2Language = "zh", string candy3Language = "zh", string protocol = ApiProtocols.Auto) =>
-        Test(baseUrl, key, model, [bank], challengeCount, token, candyReasoningEffort, juiceReasoningEffort, attributionLanguage, candyLanguage, candy2Language, candy3Language, 0, protocol);
+        string attributionLanguage = "zh", string candyLanguage = "zh", string candy2Language = "zh", string candy3Language = "zh", string protocol = ApiProtocols.Auto, int challengeConcurrency = 1) =>
+        Test(baseUrl, key, model, [bank], challengeCount, token, candyReasoningEffort, juiceReasoningEffort, attributionLanguage, candyLanguage, candy2Language, candy3Language, 0, protocol, challengeConcurrency);
 
     internal async Task<JsonElement> Test(string baseUrl, string key, string model, IReadOnlyList<string> banks, int challengeCount, CancellationToken token, string candyReasoningEffort, string juiceReasoningEffort,
-        string attributionLanguage = "zh", string candyLanguage = "zh", string candy2Language = "zh", string candy3Language = "zh", int calibrationBankIndex = 0, string protocol = ApiProtocols.Auto)
+        string attributionLanguage = "zh", string candyLanguage = "zh", string candy2Language = "zh", string candy3Language = "zh", int calibrationBankIndex = 0, string protocol = ApiProtocols.Auto,
+        int challengeConcurrency = 1)
     {
         var watch = Stopwatch.StartNew();
         var responses = new List<object>();
         var outputs = new List<ProbeOutput>();
         var errors = new List<string>();
         var statusCode = 0;
-        foreach (var challenge in Challenges.Generate(challengeCount, attributionLanguage))
+        var challenges = Challenges.Generate(challengeCount, attributionLanguage);
+        var answers = new (string Text, string? Error, long DurationMs)[challenges.Length];
+        // Challenges are independent requests; results are recorded in challenge order regardless of completion order.
+        using (var gate = new SemaphoreSlim(Math.Clamp(challengeConcurrency, 1, challenges.Length)))
+            await Task.WhenAll(challenges.Select(async (challenge, index) =>
+            {
+                await gate.WaitAsync(token);
+                try
+                {
+                    var before = Stopwatch.StartNew();
+                    string text = ""; string? error = null;
+                    try { text = await Completion(baseUrl, key, model, challenge.Prompt, token, code => Volatile.Write(ref statusCode, code), protocol: protocol); }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                    catch (Exception e) when (e is UpstreamException or JsonException or KeyNotFoundException or InvalidOperationException)
+                    { error = e.Message; }
+                    answers[index] = (text, error, before.ElapsedMilliseconds);
+                }
+                finally { gate.Release(); }
+            }));
+        for (var i = 0; i < challenges.Length; i++)
         {
-            var before = Stopwatch.StartNew();
-            string text = ""; string? error = null;
-            try { text = await Completion(baseUrl, key, model, challenge.Prompt, token, code => statusCode = code, protocol: protocol); }
-            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-            catch (Exception e) when (e is UpstreamException or JsonException or KeyNotFoundException or InvalidOperationException)
-            { error = e.Message; errors.Add(error); }
+            var (challenge, (text, error, duration)) = (challenges[i], answers[i]);
+            if (error is not null) errors.Add(error);
             outputs.Add(new(text, challenge.ExpectedCount));
-            responses.Add(new { challenge.Id, challenge.Prompt, Text = text, challenge.ExpectedCount, DurationMs = before.ElapsedMilliseconds, Error = error });
+            responses.Add(new { challenge.Id, challenge.Prompt, Text = text, challenge.ExpectedCount, DurationMs = duration, Error = error });
         }
         var envelope = new Dictionary<string, object?> { ["responses"] = responses, ["duration_ms"] = watch.ElapsedMilliseconds, ["status_code"] = statusCode };
         foreach (var entry in await ProbeJuice(baseUrl, key, model, token, reasoningEffort: juiceReasoningEffort, protocol: protocol)) envelope[entry.Key] = entry.Value;
@@ -1131,7 +1147,8 @@ public sealed partial class ModelTraceClient(HttpClient client, JuiceHistory? ju
         try
         {
             var report = Attribution.AnalyzeGlobal(outputs, banks, calibrationBankIndex);
-            report["api_test"] = new { requested = challengeCount, attempted = challengeCount, max_attempts = challengeCount, received = report["used_outputs"], errors };
+            report["api_test"] = new { requested = challengeCount, attempted = challengeCount, max_attempts = challengeCount, received = report["used_outputs"],
+                concurrency = Math.Clamp(challengeConcurrency, 1, challenges.Length), errors };
             envelope["result"] = report;
         }
         catch (InvalidOperationException e) { envelope["error"] = e.Message; }

@@ -22,6 +22,7 @@
   <ItemGroup>
     <ProjectReference Include="..\TrueModel\TrueModel.csproj" />
     <None Include="..\TrueModel\Assets\unified_bank.json" Link="Assets\unified_bank.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\TrueModel\Assets\legacy_bank.json" Link="Assets\legacy_bank.json" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures\*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

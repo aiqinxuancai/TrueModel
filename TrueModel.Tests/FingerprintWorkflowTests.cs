@@ -99,14 +99,19 @@ public class FingerprintWorkflowTests
         (await client.PostAsJsonAsync($"/api/banks/{collectedBank}/deactivate", new { })).EnsureSuccessStatusCode();
         (await client.PostAsJsonAsync($"/api/runs/{blockedRun}/cancel", new { })).EnsureSuccessStatusCode();
 
-        var candidates = await Candidates(run);
-        Assert.Equal("Local GPT", candidates["gpt-6-sol"]);
-        Assert.Contains("second-fingerprint", candidates.Keys);
+        // The v6 default bank is reported on its own; custom banks are matched jointly with the legacy default bank.
+        var (candidates, custom) = await Candidates(run);
+        Assert.Equal(defaultDisplayName, candidates["gpt-6-sol"]);
         Assert.Contains("claude-opus-5-5", candidates.Keys);
+        Assert.DoesNotContain("second-fingerprint", candidates.Keys);
+        Assert.NotNull(custom);
+        Assert.Equal("Local GPT", custom!["gpt-6-sol"]);
+        Assert.Contains("second-fingerprint", custom.Keys);
+        Assert.Contains("claude-opus-5-5", custom.Keys);
         var next = await Post("/api/detect", new { modelId = usable }, HttpStatusCode.Accepted);
-        var nextCandidates = await Candidates(next);
+        var (nextCandidates, nextCustom) = await Candidates(next);
         Assert.Equal(defaultDisplayName, nextCandidates["gpt-6-sol"]);
-        Assert.DoesNotContain("second-fingerprint", nextCandidates.Keys);
+        Assert.Null(nextCustom);
 
         var stoppedAppend = await Enroll(slow, collectedBank, "gpt-6-sol", accumulate: true);
         await handler.AppendBlocked.Task.WaitAsync(TimeSpan.FromSeconds(10));
@@ -160,14 +165,17 @@ public class FingerprintWorkflowTests
             using var response = await client.PostAsJsonAsync($"/api/fingerprint-tasks/{id}/cancel", new { });
             Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
         }
-        async Task<Dictionary<string, string>> Candidates(int runId)
+        async Task<(Dictionary<string, string> Default, Dictionary<string, string>? Custom)> Candidates(int runId)
         {
             var results = await WaitFor(() => client.GetFromJsonAsync<JsonElement>($"/api/results?runId={runId}"), rows => rows.GetArrayLength() > 0);
             var result = results[0];
             Assert.Equal("Success", result.GetProperty("status").GetString());
             using var report = JsonDocument.Parse(result.GetProperty("attributionJson").GetString()!);
-            return report.RootElement.GetProperty("Candidates").EnumerateArray()
+            Assert.Equal("v6", report.RootElement.GetProperty("Engine").GetString());
+            static Dictionary<string, string> Read(JsonElement rows) => rows.EnumerateArray()
                 .ToDictionary(c => c.GetProperty("Model").GetString()!, c => c.GetProperty("DisplayName").GetString()!);
+            var custom = report.RootElement.GetProperty("CustomMatch");
+            return (Read(report.RootElement.GetProperty("Candidates")), custom.ValueKind == JsonValueKind.Null ? null : Read(custom.GetProperty("Candidates")));
         }
     }
 
