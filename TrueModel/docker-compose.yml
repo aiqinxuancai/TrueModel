@@ -1,12 +1,13 @@
 services:
   truemodel:
     build: .
-    ports: ["8080:8080"]
+    ports: ["${HTTP_BIND_ADDRESS:-127.0.0.1}:${HTTP_PORT:-8080}:8080"]
     volumes: ["truemodel-data:/data"]
     environment:
       DataDirectory: /data
       Admin__Username: ${ADMIN_USERNAME:-admin}
-      Admin__Password: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD with at least 12 characters}
+      Admin__Password: ${ADMIN_PASSWORD:-}
+      Admin__RequirePassword: ${ADMIN_REQUIRE_PASSWORD:-}
     restart: unless-stopped
 volumes:
   truemodel-data:

@@ -1,7 +1,6 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const esc = x => String(x ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let setupRequired = false;
 let token = '', sites = [], results = [], runs = [], banks = [], fingerprintTasks = [], editAction;
 let recentModelResults = [];
 let worldMaps = []; // Retained for the internal world-map UI.
@@ -282,8 +281,20 @@ function modelStatus(modelId, latestResult) {
 function message(text){$('message').textContent=text;setTimeout(()=>{$('message').textContent='';},7000);}
 async function api(path,method='GET',body){const response=await fetch('/api'+path,{method,headers:{'Content-Type':'application/json','X-CSRF-TOKEN':token},body:body===undefined?undefined:JSON.stringify(body)});if(!response.ok){if(response.status===401)showLogin();const error=await response.json().catch(()=>({}));throw Error(error.error||`请求失败 (${response.status})`);}return response.status===204?null:response.json();}
 function showLogin(){ $('login').hidden=false;$('application').hidden=true;$('logout').hidden=true;$('sidebar').hidden=true; }
-async function session(){const data=await api('/session');token=data.token;setupRequired=(await api('/setup')).required;$('login').querySelector('h1').textContent=setupRequired?'首次启动：创建管理员':'管理员登录';if(data.authenticated){$('login').hidden=true;$('application').hidden=false;$('logout').hidden=false;$('sidebar').hidden=false;await refresh();}else showLogin();}
-$('loginForm').onsubmit=async e=>{e.preventDefault();try{const credentials=Object.fromEntries(new FormData(e.target));if(setupRequired)await api('/setup','POST',credentials);await api('/login','POST',credentials);await session();}catch(e){message(e.message);}};
+async function session() {
+    const {authenticated, passwordRequired, token: sessionToken} = await api('/session');
+    token = sessionToken;
+    if (passwordRequired && !authenticated) {
+        showLogin();
+        return;
+    }
+    $('login').hidden = true;
+    $('application').hidden = false;
+    $('logout').hidden = !passwordRequired;
+    $('sidebar').hidden = false;
+    await refresh();
+}
+$('loginForm').onsubmit=async e=>{e.preventDefault();try{await api('/login','POST',Object.fromEntries(new FormData(e.target)));await session();}catch(e){message(e.message);}};
 $('logout').onclick=async()=>{await api('/logout','POST',{});await session();};
 async function refresh(){[sites,results,runs,banks,recentModelResults,craneRides,fingerprintTasks]=await Promise.all(['/sites','/results','/runs','/banks','/results?perModel=true','/crane-rides/latest','/fingerprint-tasks'].map(p=>api(p)));render();await refreshHlwyBaselines();const settings=await api('/settings');juiceEffort=settings.juiceReasoningEffort;craneLanguage=settings.craneRidingLanguage||'zh';craneEffort=settings.craneRidingReasoningEffort||'medium';if(!document.querySelector('#settingsForm:focus-within'))for(const name of ['attributionLanguage','candyLanguage','candy2Language','candy3Language','craneRidingLanguage','craneRidingReasoningEffort','challengeCount','challengeConcurrency','intervalMinutes','maxConcurrency','timeoutSeconds','candyReasoningEffort','juiceReasoningEffort','detectionMethod','hlwySampleCount','hlwyConcurrency','hlwyAntiTarget']){const field=$('settingsForm').elements[name];if(field.type==='checkbox')field.checked=settings[name];else field.value=name==='timeoutSeconds'?240:settings[name];}updateDetectionSettings();$('nextRun').textContent=`${settings.detectionMethod==='hlwy'?`HLWY · ${settings.hlwySampleCount} 次采样 · ${settings.hlwyConcurrency} 路并发 · 反针对${settings.hlwyAntiTarget?'开启':'关闭'}`:`ModelTrace v6 · ${settings.challengeCount} 个挑战 · ${settings.challengeConcurrency} 路并发`} · 下次定时检测：${time(settings.nextRunAt)}`;}
 const updatingFavorites = new Set();

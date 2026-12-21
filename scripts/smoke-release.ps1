@@ -18,7 +18,15 @@ if ($IsWindows) {
 $executableName = if ($IsWindows) { 'TrueModel.exe' } else { 'TrueModel' }
 $executables = @(Get-ChildItem -LiteralPath $unpacked -Filter $executableName -Recurse -File)
 if ($executables.Count -ne 1) { throw 'Expected exactly one application executable in the archive' }
-if (!$IsWindows) {
+if ($IsWindows) {
+    $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead($executables[0].FullName))
+    try {
+        $reader.BaseStream.Position = 0x3c
+        $peOffset = $reader.ReadInt32()
+        $reader.BaseStream.Position = $peOffset + 24 + 68
+        if ($reader.ReadUInt16() -ne 2) { throw 'Expected a Windows GUI executable that launches without a console window' }
+    } finally { $reader.Dispose() }
+} else {
     foreach ($file in @($executables[0].FullName, (Join-Path $executables[0].DirectoryName 'Start TrueModel.command'))) {
         & /bin/test -x $file
         if ($LASTEXITCODE -ne 0) { throw "Executable permissions missing: $file" }
@@ -27,7 +35,7 @@ if (!$IsWindows) {
 # Only copy the executable, so missing bundled assets or native libraries fail here.
 Copy-Item -LiteralPath $executables[0].FullName -Destination $isolated
 $executable = Join-Path $isolated $executableName
-$environmentNames = @('DataDirectory', 'Desktop__Enabled', 'Desktop__OpenBrowser', 'Admin__Username', 'Admin__Password', 'ConnectionStrings__Default', 'DOTNET_BUNDLE_EXTRACT_BASE_DIR')
+$environmentNames = @('DataDirectory', 'Desktop__Enabled', 'Desktop__OpenBrowser', 'Admin__Username', 'Admin__Password', 'Admin__RequirePassword', 'ConnectionStrings__Default', 'DOTNET_BUNDLE_EXTRACT_BASE_DIR')
 $originalEnvironment = @{}
 foreach ($name in $environmentNames) { $originalEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
 $success = $false
@@ -36,7 +44,6 @@ try {
     $env:DataDirectory = $data
     $env:Desktop__OpenBrowser = 'false'
     $env:DOTNET_BUNDLE_EXTRACT_BASE_DIR = Join-Path $workspace 'bundle'
-    $password = 'Smoke-' + [guid]::NewGuid().ToString()
     for ($iteration = 0; $iteration -lt 2; $iteration++) {
         $log = Join-Path $data "stdout-$iteration.log"
         $err = Join-Path $data "stderr-$iteration.log"
@@ -71,16 +78,9 @@ try {
                 if ((Invoke-WebRequest "$url$asset" -TimeoutSec 10).RawContentLength -eq 0) { throw "Bundled asset missing: $asset" }
             }
             $session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
-            $csrf = (Invoke-RestMethod "$url/api/session" -WebSession $session).token
-            $headers = @{ 'X-CSRF-TOKEN' = $csrf }
-            $credentials = @{ username = 'admin'; password = $password } | ConvertTo-Json
-            $setup = Invoke-RestMethod "$url/api/setup"
-            if ($iteration -eq 0) {
-                if (!$setup.required) { throw 'First-run setup missing' }
-                Invoke-RestMethod "$url/api/setup" -Method Post -WebSession $session -Headers $headers -ContentType 'application/json' -Body $credentials | Out-Null
-            } elseif ($setup.required) { throw 'Administrator did not persist' }
-            Invoke-RestMethod "$url/api/login" -Method Post -WebSession $session -Headers $headers -ContentType 'application/json' -Body $credentials | Out-Null
-            $headers['X-CSRF-TOKEN'] = (Invoke-RestMethod "$url/api/session" -WebSession $session).token
+            $sessionInfo = Invoke-RestMethod "$url/api/session" -WebSession $session
+            if ($sessionInfo.passwordRequired -ne $false -or !$sessionInfo.token) { throw 'Expected a passwordless session with a CSRF token' }
+            $headers = @{ 'X-CSRF-TOKEN' = $sessionInfo.token }
             if ($iteration -eq 0) {
                 Invoke-RestMethod "$url/api/settings" -Method Put -WebSession $session -Headers $headers -ContentType 'application/json' -Body '{"challengeCount":6,"intervalMinutes":0,"maxConcurrency":2,"timeoutSeconds":240}' | Out-Null
                 $site = Invoke-RestMethod "$url/api/sites" -Method Post -WebSession $session -Headers $headers -ContentType 'application/json' -Body '{"name":"Smoke site","baseUrl":"https://example.test/v1"}'
@@ -115,4 +115,4 @@ try {
         Write-Host "Smoke-test files retained at $workspace"
     }
 }
-Write-Output 'Verified archive checksum, isolated single-file startup, first-run administrator, login, bundled assets and fingerprint bank, and settings/site/key/model persistence after restart.'
+Write-Output 'Verified archive checksum, isolated passwordless startup, bundled assets and fingerprint bank, and settings/site/key/model persistence after restart.'

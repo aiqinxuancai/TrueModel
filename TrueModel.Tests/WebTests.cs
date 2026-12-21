@@ -4,11 +4,101 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Hosting;
 
 namespace TrueModel.Tests;
 
 public class WebTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FreshInstallationOpensWithoutPasswordAndValidatesCsrf(bool desktop)
+    {
+        var directory = Directory.CreateTempSubdirectory("truemodel-test-");
+        try
+        {
+            await using var factory = new AuthTestHost(directory.FullName, desktop, requirePassword: desktop ? null : "");
+            using var client = factory.CreateClient();
+            Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/settings")).StatusCode);
+            Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync("/api/settings", new { challengeCount = 4 })).StatusCode);
+
+            var session = await client.GetFromJsonAsync<JsonElement>("/api/session");
+            Assert.False(session.GetProperty("passwordRequired").GetBoolean());
+            Assert.False(session.GetProperty("authenticated").GetBoolean());
+            client.DefaultRequestHeaders.Add("X-CSRF-TOKEN", session.GetProperty("token").GetString());
+            Assert.Equal(HttpStatusCode.NoContent, (await client.PutAsJsonAsync("/api/settings", new { challengeCount = 4 })).StatusCode);
+
+            if (desktop)
+            {
+                client.DefaultRequestHeaders.Host = "127.0.0.1:5000";
+                Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/settings")).StatusCode);
+                client.DefaultRequestHeaders.Host = "external.example";
+                Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync("/api/settings")).StatusCode);
+            }
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StoredAdministratorCanBeUsedAfterPasswordlessRestart(bool desktop)
+    {
+        const string password = "test-password-123!";
+        var directory = Directory.CreateTempSubdirectory("truemodel-test-");
+        try
+        {
+            await using (var initialHost = new AuthTestHost(directory.FullName, desktop, password: password))
+            using (var client = initialHost.CreateClient())
+                Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/settings")).StatusCode);
+
+            await using (var openHost = new AuthTestHost(directory.FullName, desktop, requirePassword: desktop ? null : "false"))
+            using (var client = openHost.CreateClient())
+            {
+                var session = await client.GetFromJsonAsync<JsonElement>("/api/session");
+                Assert.False(session.GetProperty("passwordRequired").GetBoolean());
+                Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/settings")).StatusCode);
+            }
+
+            await using var protectedHost = new AuthTestHost(directory.FullName, desktop, requirePassword: desktop ? "true" : null);
+            using var protectedClient = protectedHost.CreateClient();
+            Assert.Equal(HttpStatusCode.Unauthorized, (await protectedClient.GetAsync("/api/settings")).StatusCode);
+            var protectedSession = await protectedClient.GetFromJsonAsync<JsonElement>("/api/session");
+            Assert.True(protectedSession.GetProperty("passwordRequired").GetBoolean());
+            protectedClient.DefaultRequestHeaders.Add("X-CSRF-TOKEN", protectedSession.GetProperty("token").GetString());
+            Assert.Equal(HttpStatusCode.NoContent, (await protectedClient.PostAsJsonAsync("/api/login", new { username = "admin", password })).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await protectedClient.GetAsync("/api/settings")).StatusCode);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    private sealed class AuthTestHost(string directory, bool desktop, string? password = null, string? requirePassword = null) : WebApplicationFactory<Program>
+    {
+        protected override IHost CreateHost(IHostBuilder builder)
+        {
+            // Desktop mode selects the listener and data directory before application configuration callbacks run.
+            builder.ConfigureHostConfiguration(config => config.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["DataDirectory"] = directory,
+                ["ConnectionStrings:Default"] = $"Data Source={Path.Combine(directory, "truemodel.db")};Pooling=False",
+                ["Admin:Username"] = "admin",
+                ["Admin:Password"] = password,
+                ["Admin:RequirePassword"] = requirePassword,
+                ["Desktop:Enabled"] = desktop.ToString(),
+                ["Desktop:OpenBrowser"] = "false",
+                ["Logging:LogLevel:Default"] = "Warning"
+            }));
+            return base.CreateHost(builder);
+        }
+    }
+
     [Fact]
     public async Task SettingsRequireAuthenticationAndPersistChallengeCount()
     {

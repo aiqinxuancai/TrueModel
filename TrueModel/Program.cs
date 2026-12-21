@@ -9,9 +9,11 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using TrueModel;
 
-var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = args, ContentRootPath = AppContext.BaseDirectory, WebRootPath = Path.Combine(AppContext.BaseDirectory, "wwwroot") });
+AppContext.TryGetSwitch("TrueModel.Desktop", out var desktopDefault);
+var windowsDesktopPackage = desktopDefault && OperatingSystem.IsWindows();
 if (args.Contains("--probe-stdin"))
 {
+    if (windowsDesktopPackage) WindowsDesktopTray.AttachParentConsole();
     Console.InputEncoding = Encoding.UTF8;
     Console.OutputEncoding = new UTF8Encoding(false);
     using var input = System.Text.Json.JsonDocument.Parse(await Console.In.ReadToEndAsync());
@@ -25,10 +27,19 @@ if (args.Contains("--probe-stdin"))
     Console.WriteLine(result.GetRawText());
     return;
 }
-AppContext.TryGetSwitch("TrueModel.Desktop", out var desktopDefault);
+var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = args, ContentRootPath = AppContext.BaseDirectory, WebRootPath = Path.Combine(AppContext.BaseDirectory, "wwwroot") });
 var desktop = builder.Configuration.GetValue("Desktop:Enabled", desktopDefault);
+if (windowsDesktopPackage && !desktop) WindowsDesktopTray.AttachParentConsole();
 if (desktop) builder.WebHost.UseUrls("http://127.0.0.1:0");
 var data = Path.GetFullPath(builder.Configuration["DataDirectory"] ?? (desktop ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TrueModel") : "data"));
+var useTray = windowsDesktopPackage && desktop && WindowsDesktopTray.IsAvailable;
+if (useTray)
+    AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+    {
+        if (e.IsTerminating && e.ExceptionObject is Exception error) WindowsDesktopTray.ShowStartupError(error);
+    };
+using var tray = useTray ? WindowsDesktopTray.TryAcquire(data) : null;
+if (useTray && tray is null) return;
 Directory.CreateDirectory(data);
 PythonSandbox.ProtectDataDirectory(data);
 builder.Services.AddDbContext<AppDb>(o => o.UseSqlite(builder.Configuration.GetConnectionString("Default") ?? $"Data Source={Path.Combine(data, "truemodel.db")}"));
@@ -79,6 +90,7 @@ builder.Services.AddHttpClient<NotificationService>(c => { c.Timeout = TimeSpan.
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false }).RemoveAllLoggers();
 builder.Services.AddAntiforgery(o => o.HeaderName = "X-CSRF-TOKEN");
 var app = builder.Build();
+bool passwordRequired;
 using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<AppDb>();
@@ -277,15 +289,19 @@ using (var scope = app.Services.CreateScope())
         db.Banks.Add(new FingerprintBank { Name = DefaultBanks.EmbeddedName, Json = defaultJson, Active = true, IsDefault = true, Sha256 = defaultHash });
     }
     if (!await db.Settings.AnyAsync()) db.Settings.Add(new AppSettings());
-    if (!await db.Administrators.AnyAsync())
+    var hasAdministrator = await db.Administrators.AnyAsync();
+    var password = app.Configuration["Admin:Password"];
+    if (!hasAdministrator && !string.IsNullOrEmpty(password))
     {
-        var password = builder.Configuration["Admin:Password"];
-        if (!desktop && (string.IsNullOrEmpty(password) || password.Length < 12))
-            throw new InvalidOperationException("Set Admin__Password to at least 12 characters before first startup.");
-        if (!string.IsNullOrEmpty(password) && password.Length >= 12)
-            db.Administrators.Add(new Administrator { Username = builder.Configuration["Admin:Username"] ?? "admin", PasswordHash = Passwords.Hash(password) });
-        await db.SaveChangesAsync();
+        if (password.Length < 12)
+            throw new InvalidOperationException("Set Admin__Password to at least 12 characters.");
+        db.Administrators.Add(new Administrator { Username = app.Configuration["Admin:Username"] ?? "admin", PasswordHash = Passwords.Hash(password) });
+        hasAdministrator = true;
     }
+    var requirePasswordByDefault = hasAdministrator && (!desktop || !string.IsNullOrEmpty(password));
+    passwordRequired = app.Configuration.GetValue<bool?>("Admin:RequirePassword") ?? requirePasswordByDefault;
+    if (passwordRequired && !hasAdministrator)
+        throw new InvalidOperationException("Set Admin__Password to at least 12 characters to enable password authentication.");
     await db.SaveChangesAsync();
     // Preserve the single-bank selection of detections queued before bank snapshots existed.
     await db.Database.ExecuteSqlRawAsync("""
@@ -309,6 +325,17 @@ using (var scope = app.Services.CreateScope())
         await db.SaveChangesAsync();
     }
 }
+if (desktop)
+{
+    app.Use((context, next) =>
+    {
+        var host = context.Request.Host.Host;
+        if (host == "127.0.0.1" || host.Equals("localhost", StringComparison.OrdinalIgnoreCase))
+            return next(context);
+        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+        return Task.CompletedTask;
+    });
+}
 app.UseDefaultFiles();
 app.UseStaticFiles();
 app.UseAuthentication();
@@ -323,31 +350,26 @@ app.Use(async (context, next) =>
     await next(context);
 });
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
-app.MapGet("/api/session", (HttpContext c, Microsoft.AspNetCore.Antiforgery.IAntiforgery csrf) => Results.Ok(new { authenticated = c.User.Identity?.IsAuthenticated ?? false, token = csrf.GetAndStoreTokens(c).RequestToken }));
-app.MapGet("/api/setup", async (AppDb db) => Results.Ok(new { required = desktop && !await db.Administrators.AnyAsync() }));
-var setupLock = new SemaphoreSlim(1, 1);
-app.MapPost("/api/setup", async (LoginRequest input, AppDb db) =>
+app.MapGet("/api/session", (HttpContext c, Microsoft.AspNetCore.Antiforgery.IAntiforgery csrf) => Results.Ok(new
 {
-    await setupLock.WaitAsync();
-    try
+    authenticated = c.User.Identity?.IsAuthenticated ?? false,
+    passwordRequired,
+    token = csrf.GetAndStoreTokens(c).RequestToken
+}));
+var api = app.MapGroup("/api");
+if (passwordRequired)
+{
+    api.RequireAuthorization();
+    app.MapPost("/api/login", async (LoginRequest input, AppDb db, HttpContext c) =>
     {
-        if (!desktop || await db.Administrators.AnyAsync()) return Results.Conflict();
-        if (string.IsNullOrWhiteSpace(input.Username) || input.Password.Length < 12) return Results.BadRequest(new { error = "密码至少需要 12 个字符" });
-        db.Administrators.Add(new Administrator { Username = input.Username, PasswordHash = Passwords.Hash(input.Password) });
-        await db.SaveChangesAsync(); return Results.NoContent();
-    }
-    finally { setupLock.Release(); }
-});
-app.MapPost("/api/login", async (LoginRequest input, AppDb db, HttpContext c) =>
-{
-    var admin = await db.Administrators.SingleOrDefaultAsync();
-    if (admin is null || input.Username != admin.Username || !Passwords.Verify(input.Password, admin.PasswordHash))
-    { await Task.Delay(800); return Results.Unauthorized(); }
-    await c.SignInAsync(new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, admin.Username)], CookieAuthenticationDefaults.AuthenticationScheme)));
-    return Results.NoContent();
-});
-app.MapPost("/api/logout", async (HttpContext c) => { await c.SignOutAsync(); return Results.NoContent(); }).RequireAuthorization();
-var api = app.MapGroup("/api").RequireAuthorization();
+        var admin = await db.Administrators.SingleOrDefaultAsync();
+        if (admin is null || input.Username != admin.Username || !Passwords.Verify(input.Password, admin.PasswordHash))
+        { await Task.Delay(800); return Results.Unauthorized(); }
+        await c.SignInAsync(new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, admin.Username)], CookieAuthenticationDefaults.AuthenticationScheme)));
+        return Results.NoContent();
+    });
+    api.MapPost("/logout", async (HttpContext c) => { await c.SignOutAsync(); return Results.NoContent(); });
+}
 api.MapGet("/notifications", async (AppDb db) => await db.Notifications.Select(n => new { n.WebhookEnabled, WebhookConfigured = n.WebhookProtected != "", n.PushDeerEnabled, n.PushDeerEndpoint, PushKeyConfigured = n.PushKeyProtected != "", n.OnlyFailures }).SingleAsync());
 api.MapGet("/notifications/deliveries", async (AppDb db) => await db.NotificationDeliveries.OrderByDescending(n => n.Id).Take(30).ToArrayAsync());
 api.MapPut("/notifications", async (NotificationInput input, AppDb db, IDataProtectionProvider provider) =>
@@ -752,7 +774,20 @@ if (desktop) app.Lifetime.ApplicationStarted.Register(() =>
 {
     var url = app.Urls.First();
     app.Logger.LogInformation("TrueModel: {Url}; local data: {Directory}", url, data);
-    if (!builder.Configuration.GetValue("Desktop:OpenBrowser", true)) return;
+    var openBrowser = builder.Configuration.GetValue("Desktop:OpenBrowser", true);
+    if (tray is not null)
+    {
+        try { tray.Start(url, app.Lifetime, app.Logger, openBrowser); }
+        catch (Exception error)
+        {
+            app.Logger.LogError(error, "Windows desktop tray startup failed.");
+            WindowsDesktopTray.ShowStartupError(error);
+            Environment.ExitCode = 1;
+            app.Lifetime.StopApplication();
+        }
+        return;
+    }
+    if (!openBrowser) return;
     try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); }
     catch { app.Logger.LogWarning("Open {Url} in a browser to continue.", url); }
 });

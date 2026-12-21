@@ -71,7 +71,7 @@
 - **丹顶鹤骑行模拟上下文**：在首页触发丹顶鹤骑行检测（或历史弹窗点击“开始新检测”）时弹出模态窗口，手动选择“普通上下文”（默认）或“10k+ 模拟上下文”，不再作为全局检测设置。选择“10k+ 模拟上下文”会在本地生成至少 64 轮交替的 `user / assistant` 历史对话，涵盖中性的记录整理和计算，最后追加所选语言的绘图题目，一次发送给模型；不额外请求模型生成历史对话。历史上下文不少于 60,000 字符，按约 4 字符/token 估算为 15k+ tokens，实际 token 数随模型分词方式而异，会增加输入用量和耗时。选择“普通上下文”时沿用一轮随机问候。单次提交的类型快照随任务保存，重试及协议回退复用完整对话，历史详情可查看当次上下文类型与实际 U/A 对话；升级后的旧任务和旧记录默认普通上下文。
 - **世界地图检测（内部保留）**：参考 LINUX DO 社区的“仅凭已有地理知识重建世界海陆地图”测试（[新的降智评估方法](https://linux.do/t/topic/2980148)、[重绘世界地图](https://linux.do/t/topic/2987708)）。不参与完整检测和定时检测，已从主列表和题目语言设置中隐藏，内部仍可通过 `POST /api/models/{id}/world-map` 手动开始；任务写入后台队列，刷新或关闭页面不会中断。题目末尾附加交付说明，要求模型在唯一的 ```python 代码块中给出脚本，并在工作目录写出 `world_map_matrix.csv`（可同时写出 PNG）。服务端在临时目录中以清空的环境变量运行脚本（限时 180 秒，模型请求超时 30 分钟；请求使用流式 SSE，避免 Cloudflare 等网关在模型长时间思考时 100 秒无响应返回 HTTP 524，网关不支持流式时自动按普通 JSON 解析），严格校验 90×180 的 0/1 矩阵后，按“白色陆地、黑色水域、最近邻放大”自行生成 180×90 与 1440×720 PNG。原缩略图与历史弹窗代码保留，可通过内部 `openWorldMapHistory(modelId, null)` 查看最近 20 次的大图、陆地占比、脚本、运行输出、题目与完整回复，并下载 PNG、CSV 和脚本；每个模型只保留最近 20 次，超出的记录及本地文件（`<数据目录>/world-maps`）自动删除。题目语言仍可通过设置接口的 `worldMapLanguage` 独立配置（8 种语言，默认中文），题干随机插入空白，交付说明保持原样。Docker 镜像内置 Python 3、numpy 和 Pillow，以 nobody 身份运行脚本，并将数据目录设为仅属主可访问；其他环境需自行安装 Python 3 并加入 PATH（或用 `WorldMap__Python` 指定解释器），找不到时检测直接失败且不请求模型。注意：脚本由模型生成，运行时仍可访问网络；非 Docker 环境下与本程序同权限运行，请仅用于可信渠道。陆地占比仅供参考，不做自动判分。
 - **结果通知**：Webhook、PushDeer，支持仅失败通知、测试发送和发送记录。
-- **本地运行**：Windows、macOS 单文件自包含版本，启动后自动打开浏览器，SQLite 持久化。
+- **本地运行**：Windows、macOS 单文件自包含版本，启动后自动打开浏览器，新安装免登录。Windows 版在系统托盘运行，数据通过 SQLite 持久化。
 - **容器部署**：Docker Compose、GHCR 镜像，推送版本 tag 自动构建 Release。
 
 > v6 的库内概率与库外概率合计为 100%。“拒绝归因”表示样本不足以确认属于库内任一模型（可能是未收录型号、强系统提示词干扰或近亲难以区分），并不等于判定掺假。gpt-6.1-sol 与 gpt-6-astra 的输出分布非常接近，二者之间的分辨可能不准确（高推理强度下尤为明显）；Claude Code 的系统提示词会影响模型偏好，测试结果偏差较大。超过 3 份有效回答时沿用 v6 的 3 查询参数。自定义库联合匹配为旧版闭集概率，只在候选集合内比较。
@@ -88,9 +88,11 @@
 | macOS Intel | `TrueModel-osx-x64.zip` | 双击 `Start TrueModel.command` |
 | macOS Apple Silicon | `TrueModel-osx-arm64.zip` | 双击 `Start TrueModel.command` |
 
-程序为单个自包含可执行文件，内含 .NET 运行时、网页、默认指纹库和 SQLite 原生库，无需安装 .NET 或 Python。首次运行会将内置文件释放到系统缓存目录。压缩包额外附带说明、许可和 macOS 启动脚本；每个压缩包提供 `.sha256` 校验文件。首次启动在网页创建管理员账号；服务仅监听本机，关闭程序即停止服务。macOS 包尚未签名、公证，首次运行可能需要在系统安全设置中允许。
+程序为单个自包含可执行文件，内含 .NET 运行时、网页、默认指纹库和 SQLite 原生库，无需安装 .NET 或 Python。首次运行会将内置文件释放到系统缓存目录。压缩包附带说明、许可和 macOS 启动脚本，每个压缩包提供 `.sha256` 校验文件。
 
-数据保存在用户本地应用数据目录的 `TrueModel` 文件夹（Windows 通常为 `%LOCALAPPDATA%/TrueModel`），启动窗口显示具体路径。升级仅替换程序目录；备份时同时保留数据库和 `keys` 目录。
+桌面服务仅监听本机，新安装启动后直接打开浏览器进入主界面。Windows 版双击启动时隐藏命令行窗口，关闭浏览器后仍可从系统托盘再次打开。双击托盘图标或再次双击程序会打开现有实例的网页。右键托盘图标可打开数据目录或退出程序。macOS 版使用启动脚本打开服务，在终端按 `Ctrl+C` 可退出，首次运行按系统提示允许打开程序。
+
+数据保存在用户本地应用数据目录的 `TrueModel` 文件夹，Windows 通常为 `%LOCALAPPDATA%\TrueModel`。升级只需替换程序，备份时同时保留数据库和 `keys` 目录。桌面版升级后默认免登录，已有管理员账号仍保存在数据库中。设置 `Admin__RequirePassword=true` 后可用原账号登录。
 
 ### Docker
 
@@ -104,13 +106,14 @@ services:
     image: ghcr.io/aiqinxuancai/truemodel:${TRUEMODEL_VERSION:-latest}
     restart: unless-stopped
     ports:
-      - "${HTTP_PORT:-8080}:8080"
+      - "${HTTP_BIND_ADDRESS:-127.0.0.1}:${HTTP_PORT:-8080}:8080"
     environment:
       ASPNETCORE_HTTP_PORTS: "8080"
       DataDirectory: /data
       Desktop__Enabled: "false"
       Admin__Username: ${ADMIN_USERNAME:-admin}
-      Admin__Password: ${ADMIN_PASSWORD:?请在 .env 中设置管理员密码}
+      Admin__Password: ${ADMIN_PASSWORD:-}
+      Admin__RequirePassword: ${ADMIN_REQUIRE_PASSWORD:-}
     volumes:
       - ./data:/data
 ```
@@ -121,9 +124,6 @@ services:
 # 使用 latest，或填写 GHCR 中已发布的版本标签
 TRUEMODEL_VERSION=latest
 HTTP_PORT=8080
-ADMIN_USERNAME=admin
-# 首次启动前替换为自己的密码，至少 12 个字符
-ADMIN_PASSWORD='Replace-With-Your-Password-123!'
 ```
 
 **启动与更新**
@@ -133,14 +133,14 @@ docker compose --env-file .env -f compose.yml pull
 docker compose --env-file .env -f compose.yml up -d
 ```
 
-打开 `http://localhost:8080`（远程部署使用服务器地址），用 `.env` 中的账号登录。更改 `HTTP_PORT` 后使用对应端口。更新镜像时再次执行以上两条命令。
+默认只在 Docker 主机本地开放端口，新安装直接访问 `http://localhost:8080`。可通过 `HTTP_PORT` 更改端口。远程访问时，将 `HTTP_BIND_ADDRESS` 设为所需的主机网卡地址，并在 `.env` 设置 `ADMIN_REQUIRE_PASSWORD=true` 和至少 12 个字符的 `ADMIN_PASSWORD`。`ADMIN_USERNAME` 默认是 `admin`。更新镜像时再次执行以上两条命令。
 
-数据库、站点配置、检测记录和加密密钥保存在当前目录的 `./data` 中，备份时保留整个目录。管理员环境变量仅用于首次初始化；已有数据库时，修改 `.env` 不会重置账号密码。检测和通知参数在 Web 页面配置。
+数据库、站点配置、检测记录和加密密钥保存在当前目录的 `./data` 中，备份时保留整个目录。管理员用户名和密码仅在还没有账号时用于初始化，已有账号继续使用数据库中的凭据。检测和通知参数在 Web 页面配置。
 
 也可以在源码仓库中本地构建：
 
 ```bash
-ADMIN_PASSWORD='请替换为至少12位的密码' docker compose -f TrueModel/docker-compose.yml up -d --build
+docker compose -f TrueModel/docker-compose.yml up -d --build
 ```
 
 此源码构建方式使用 `truemodel-data` 命名卷保存数据。
@@ -150,11 +150,10 @@ ADMIN_PASSWORD='请替换为至少12位的密码' docker compose -f TrueModel/do
 安装 .NET 10 SDK 后：
 
 ```powershell
-$env:Admin__Password = '请替换为至少12位的密码'
 dotnet run --project TrueModel
 ```
 
-访问 `http://localhost:5168`。设置 `Desktop__Enabled=true` 可启用首次设置与自动打开浏览器。
+访问 `http://localhost:5168`。设置 `Desktop__Enabled=true` 可启用桌面模式，服务使用本机随机端口并自动打开浏览器。
 
 ## 自定义指纹库与联合匹配
 
@@ -183,9 +182,10 @@ Webhook 示例：
 
 | 环境变量 | 用途 |
 | --- | --- |
-| `Admin__Username` / `Admin__Password` | 首次初始化管理员 |
+| `Admin__Username` / `Admin__Password` | 可选。提供密码时启用登录，密码至少 12 个字符。首次配置时创建管理员账号 |
+| `Admin__RequirePassword` | 设为 `false` 可免登录并保留账号，设为 `true` 则要求已有账号或提供初始密码。留空时，桌面版根据是否配置 `Admin__Password` 决定，服务端根据是否已有管理员账号决定 |
 | `DataDirectory` | 指定数据与加密密钥存放目录 |
-| `Desktop__Enabled` | 桌面模式：仅本机监听、初始化向导 |
+| `Desktop__Enabled` | 桌面模式，仅监听本机 |
 | `Desktop__OpenBrowser` | 是否自动打开浏览器，默认开启 |
 
 检测使用 ModelTrace 的请求格式、有效阈值和重试规则，单次请求超时 240 秒。Web 设置保存每次题目数、挑战并发数、调度间隔和并发数。
@@ -206,4 +206,4 @@ dotnet publish TrueModel/TrueModel.csproj -c Release -r win-x64 -p:PublishProfil
 
 macOS 在对应架构的机器上将 RID 替换为 `osx-x64` 或 `osx-arm64`。`Desktop` 发布配置启用自包含单文件和默认桌面模式；环境变量 `Desktop__Enabled` 仍可覆盖桌面模式。
 
-测试包含 v6 推理与上游 Python 实现的逐候选对照（真实响应与边界样本，偏差小于 1e-9）、旧版自定义库归因对照、3/6 题配置、挑战并发、协议回退、管理员鉴权、配置持久化和通知结果；桌面构建额外从压缩包提取单个程序到空目录运行，验证校验和、内置网页和指纹库，以及重启后的管理员、设置、站点、Key 和模型持久化。
+测试包含 v6 推理与上游 Python 实现的逐候选对照（真实响应与边界样本，偏差小于 1e-9）、旧版自定义库归因对照、3/6 题配置、挑战并发、协议回退、免登录模式、可选管理员鉴权、配置持久化和通知结果。桌面构建从压缩包提取单个程序到空目录，验证免登录启动、内置网页和指纹库，以及重启后的设置、站点、Key 和模型持久化。Windows 冒烟测试还检查可执行文件的图形子系统标志。
