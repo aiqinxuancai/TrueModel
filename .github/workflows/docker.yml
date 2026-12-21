@@ -45,13 +45,19 @@ jobs:
           dotnet-version: 10.0.x
           cache: true
           cache-dependency-path: '**/*.csproj'
+      - name: Build default Windows executable
+        if: runner.os == 'Windows'
+        run: dotnet build TrueModel/TrueModel.csproj -c Release -o artifacts/windows-project-build
       - name: Publish self-contained single executable
         run: dotnet publish TrueModel/TrueModel.csproj -c Release -r ${{ matrix.rid }} -p:PublishProfile=Desktop -o artifacts/single-file-app
       - shell: pwsh
         run: ./scripts/package.ps1 -Rid ${{ matrix.rid }}
       - name: Test packaged executable in isolation
         shell: pwsh
-        run: ./scripts/smoke-release.ps1 -Rid ${{ matrix.rid }}
+        run: |
+          $smoke = @{ Rid = '${{ matrix.rid }}' }
+          if ($IsWindows) { $smoke.WindowsProjectBuildDirectory = 'artifacts/windows-project-build' }
+          ./scripts/smoke-release.ps1 @smoke
       - uses: actions/upload-artifact@v4
         with:
           name: TrueModel-${{ matrix.rid }}

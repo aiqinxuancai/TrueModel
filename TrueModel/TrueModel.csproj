@@ -6,6 +6,16 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
 
+  <PropertyGroup Condition="$(RuntimeIdentifier.StartsWith('win-')) Or ('$(RuntimeIdentifier)' == '' And $([MSBuild]::IsOSPlatform('Windows')))">
+    <WindowsDesktop>true</WindowsDesktop>
+    <OutputType>WinExe</OutputType>
+    <ApplicationIcon>wwwroot/favicon.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(WindowsDesktop)' == 'true'">
+    <RuntimeHostConfigurationOption Include="TrueModel.Desktop" Value="true" />
+  </ItemGroup>
+
   <ItemGroup>
     <Content Update="Assets\*.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Update="wwwroot\**\*" CopyToOutputDirectory="PreserveNewest" />

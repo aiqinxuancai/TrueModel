@@ -1,5 +1,29 @@
-param([Parameter(Mandatory)][ValidateSet('win-x64', 'osx-x64', 'osx-arm64')][string]$Rid)
+param(
+    [Parameter(Mandatory)][ValidateSet('win-x64', 'osx-x64', 'osx-arm64')][string]$Rid,
+    [string]$WindowsProjectBuildDirectory
+)
 $ErrorActionPreference = 'Stop'
+
+function Assert-WindowsGuiExecutable([string]$Path) {
+    $resolvedPath = (Resolve-Path -LiteralPath $Path).Path
+    $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead($resolvedPath))
+    try {
+        $reader.BaseStream.Position = 0x3c
+        $peOffset = $reader.ReadInt32()
+        $reader.BaseStream.Position = $peOffset + 24 + 68
+        if ($reader.ReadUInt16() -ne 2) { throw "Expected a Windows GUI executable that launches without a console window ($resolvedPath)" }
+    } finally { $reader.Dispose() }
+}
+
+if ($WindowsProjectBuildDirectory) {
+    Assert-WindowsGuiExecutable (Join-Path $WindowsProjectBuildDirectory 'TrueModel.exe')
+    $runtimeConfigPath = Join-Path $WindowsProjectBuildDirectory 'TrueModel.runtimeconfig.json'
+    $runtimeConfig = Get-Content -LiteralPath $runtimeConfigPath -Raw | ConvertFrom-Json
+    $desktopDefault = $runtimeConfig.runtimeOptions.configProperties.'TrueModel.Desktop'
+    if ($desktopDefault -isnot [bool] -or !$desktopDefault) { throw "Expected desktop mode enabled by default ($runtimeConfigPath)" }
+    Write-Output 'Verified default Windows project build uses the GUI subsystem and enables desktop mode.'
+}
+
 $archive = (Resolve-Path (Join-Path $PSScriptRoot "../artifacts/TrueModel-$Rid.zip")).Path
 $expectedHash = ((Get-Content -LiteralPath "$archive.sha256" -Raw) -split '\s+')[0]
 if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $expectedHash) { throw 'Archive checksum mismatch' }
@@ -19,13 +43,7 @@ $executableName = if ($IsWindows) { 'TrueModel.exe' } else { 'TrueModel' }
 $executables = @(Get-ChildItem -LiteralPath $unpacked -Filter $executableName -Recurse -File)
 if ($executables.Count -ne 1) { throw 'Expected exactly one application executable in the archive' }
 if ($IsWindows) {
-    $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead($executables[0].FullName))
-    try {
-        $reader.BaseStream.Position = 0x3c
-        $peOffset = $reader.ReadInt32()
-        $reader.BaseStream.Position = $peOffset + 24 + 68
-        if ($reader.ReadUInt16() -ne 2) { throw 'Expected a Windows GUI executable that launches without a console window' }
-    } finally { $reader.Dispose() }
+    Assert-WindowsGuiExecutable $executables[0].FullName
 } else {
     foreach ($file in @($executables[0].FullName, (Join-Path $executables[0].DirectoryName 'Start TrueModel.command'))) {
         & /bin/test -x $file
@@ -35,15 +53,19 @@ if ($IsWindows) {
 # Only copy the executable, so missing bundled assets or native libraries fail here.
 Copy-Item -LiteralPath $executables[0].FullName -Destination $isolated
 $executable = Join-Path $isolated $executableName
-$environmentNames = @('DataDirectory', 'Desktop__Enabled', 'Desktop__OpenBrowser', 'Admin__Username', 'Admin__Password', 'Admin__RequirePassword', 'ConnectionStrings__Default', 'DOTNET_BUNDLE_EXTRACT_BASE_DIR')
+$environmentNames = @('DataDirectory', 'Desktop__Enabled', 'Desktop__OpenBrowser', 'Admin__Username', 'Admin__Password', 'Admin__RequirePassword', 'ConnectionStrings__Default', 'DOTNET_BUNDLE_EXTRACT_BASE_DIR', 'Kestrel__Endpoints__Http__Url')
 $originalEnvironment = @{}
 foreach ($name in $environmentNames) { $originalEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
+$occupiedListener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
 $success = $false
 try {
     foreach ($name in $environmentNames) { Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue }
     $env:DataDirectory = $data
     $env:Desktop__OpenBrowser = 'false'
     $env:DOTNET_BUNDLE_EXTRACT_BASE_DIR = Join-Path $workspace 'bundle'
+    $occupiedListener.Start()
+    $occupiedUrl = "http://127.0.0.1:$($occupiedListener.LocalEndpoint.Port)"
+    $env:Kestrel__Endpoints__Http__Url = $occupiedUrl
     for ($iteration = 0; $iteration -lt 2; $iteration++) {
         $log = Join-Path $data "stdout-$iteration.log"
         $err = Join-Path $data "stderr-$iteration.log"
@@ -72,7 +94,8 @@ try {
                 Start-Sleep -Milliseconds 300
             }
             if (!$url) { throw 'No loopback listener found' }
-            if ((Invoke-RestMethod "$url/health").status -ne 'ok') { throw 'Health check failed' }
+            if ($url -eq $occupiedUrl) { throw "Expected desktop mode to use a different port from the occupied endpoint $occupiedUrl" }
+            if ((Invoke-RestMethod "$url/health" -TimeoutSec 10).status -ne 'ok') { throw 'Health check failed' }
             if ((Invoke-WebRequest $url -TimeoutSec 10).Content -notmatch 'https://github.com/aiqinxuancai/TrueModel') { throw 'Homepage GitHub link missing' }
             foreach ($asset in @('/app.css', '/app.js', '/vendor/lucide.min.js', '/favicon.ico')) {
                 if ((Invoke-WebRequest "$url$asset" -TimeoutSec 10).RawContentLength -eq 0) { throw "Bundled asset missing: $asset" }
@@ -103,6 +126,7 @@ try {
     }
     $success = $true
 } finally {
+    $occupiedListener.Stop()
     foreach ($name in $environmentNames) {
         if ($null -eq $originalEnvironment[$name]) { Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue }
         else { [Environment]::SetEnvironmentVariable($name, $originalEnvironment[$name], 'Process') }
@@ -115,4 +139,4 @@ try {
         Write-Host "Smoke-test files retained at $workspace"
     }
 }
-Write-Output 'Verified archive checksum, isolated passwordless startup, bundled assets and fingerprint bank, and settings/site/key/model persistence after restart.'
+Write-Output 'Verified archive checksum, isolated passwordless startup on a free port with an occupied Kestrel endpoint, bundled assets and fingerprint bank, and settings/site/key/model persistence after restart.'

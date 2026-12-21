@@ -153,7 +153,9 @@ docker compose -f TrueModel/docker-compose.yml up -d --build
 dotnet run --project TrueModel
 ```
 
-访问 `http://localhost:5168`。设置 `Desktop__Enabled=true` 可启用桌面模式，服务使用本机随机端口并自动打开浏览器。
+Windows 上的普通构建和 Visual Studio 启动均默认使用桌面模式。系统会在绑定时分配空闲的本机端口，程序在系统托盘运行并自动打开实际监听的地址。需要从终端运行服务时，可设置 `Desktop__Enabled=false` 后执行上述命令，并访问 `http://localhost:5168`。
+
+macOS 和 Linux 的源码运行默认使用服务端模式，访问 `http://localhost:5168`。设置 `Desktop__Enabled=true` 可启用桌面模式，由程序选择本机随机端口并自动打开浏览器。
 
 ## 自定义指纹库与联合匹配
 
@@ -199,11 +201,12 @@ dotnet test TrueModel.slnx -c Release
 本地验证 Windows 单文件发行包（PowerShell 7）：
 
 ```powershell
+dotnet build TrueModel/TrueModel.csproj -c Release -o artifacts/windows-project-build
 dotnet publish TrueModel/TrueModel.csproj -c Release -r win-x64 -p:PublishProfile=Desktop -o artifacts/single-file-app
 ./scripts/package.ps1 -Rid win-x64
-./scripts/smoke-release.ps1 -Rid win-x64
+./scripts/smoke-release.ps1 -Rid win-x64 -WindowsProjectBuildDirectory artifacts/windows-project-build
 ```
 
-macOS 在对应架构的机器上将 RID 替换为 `osx-x64` 或 `osx-arm64`。`Desktop` 发布配置启用自包含单文件和默认桌面模式；环境变量 `Desktop__Enabled` 仍可覆盖桌面模式。
+macOS 在对应架构的机器上使用 `osx-x64` 或 `osx-arm64` 执行发布、打包和冒烟测试，冒烟脚本只需传 `-Rid`。`Desktop` 发布配置启用自包含单文件和默认桌面模式，环境变量 `Desktop__Enabled` 可覆盖启动模式。
 
-测试包含 v6 推理与上游 Python 实现的逐候选对照（真实响应与边界样本，偏差小于 1e-9）、旧版自定义库归因对照、3/6 题配置、挑战并发、协议回退、免登录模式、可选管理员鉴权、配置持久化和通知结果。桌面构建从压缩包提取单个程序到空目录，验证免登录启动、内置网页和指纹库，以及重启后的设置、站点、Key 和模型持久化。Windows 冒烟测试还检查可执行文件的图形子系统标志。
+测试包含 v6 推理与上游 Python 实现的逐候选对照（真实响应与边界样本，偏差小于 1e-9）、旧版自定义库归因对照、3/6 题配置、挑战并发、协议回退、免登录模式、可选管理员鉴权、配置持久化和通知结果。桌面构建从压缩包提取单个程序到空目录，验证配置端口被占用时的免登录启动、内置网页和指纹库，以及重启后的设置、站点、Key 和模型持久化。Windows 冒烟测试还验证普通构建默认启用桌面模式，普通构建和发布包的可执行文件均使用图形子系统。

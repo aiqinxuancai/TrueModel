@@ -10,10 +10,10 @@ using Microsoft.EntityFrameworkCore;
 using TrueModel;
 
 AppContext.TryGetSwitch("TrueModel.Desktop", out var desktopDefault);
-var windowsDesktopPackage = desktopDefault && OperatingSystem.IsWindows();
+var windowsDesktopHost = desktopDefault && OperatingSystem.IsWindows();
 if (args.Contains("--probe-stdin"))
 {
-    if (windowsDesktopPackage) WindowsDesktopTray.AttachParentConsole();
+    if (windowsDesktopHost) WindowsDesktopTray.AttachParentConsole();
     Console.InputEncoding = Encoding.UTF8;
     Console.OutputEncoding = new UTF8Encoding(false);
     using var input = System.Text.Json.JsonDocument.Parse(await Console.In.ReadToEndAsync());
@@ -29,10 +29,14 @@ if (args.Contains("--probe-stdin"))
 }
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = args, ContentRootPath = AppContext.BaseDirectory, WebRootPath = Path.Combine(AppContext.BaseDirectory, "wwwroot") });
 var desktop = builder.Configuration.GetValue("Desktop:Enabled", desktopDefault);
-if (windowsDesktopPackage && !desktop) WindowsDesktopTray.AttachParentConsole();
-if (desktop) builder.WebHost.UseUrls("http://127.0.0.1:0");
+if (windowsDesktopHost && !desktop) WindowsDesktopTray.AttachParentConsole();
+if (desktop)
+{
+    // Bind once at an OS-assigned port, even when server endpoints are configured.
+    builder.WebHost.UseUrls("http://127.0.0.1:0").PreferHostingUrls(true);
+}
 var data = Path.GetFullPath(builder.Configuration["DataDirectory"] ?? (desktop ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TrueModel") : "data"));
-var useTray = windowsDesktopPackage && desktop && WindowsDesktopTray.IsAvailable;
+var useTray = windowsDesktopHost && desktop && WindowsDesktopTray.IsAvailable;
 if (useTray)
     AppDomain.CurrentDomain.UnhandledException += (_, e) =>
     {
